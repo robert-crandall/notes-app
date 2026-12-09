@@ -1,0 +1,326 @@
+import SwiftUI
+import WebKit
+import AppKit
+
+/// Serves the bundled TipTap editor files over `notes-editor://app/...`
+/// so ES modules and CSS load cleanly without `file://` CORS restrictions.
+final class EditorBundleSchemeHandler: NSObject, WKURLSchemeHandler {
+    private let bundleDir: URL
+
+    init(bundleDir: URL) {
+        self.bundleDir = bundleDir
+    }
+
+    func webView(_ webView: WKWebView, start urlSchemeTask: any WKURLSchemeTask) {
+        guard let url = urlSchemeTask.request.url else {
+            urlSchemeTask.didFailWithError(URLError(.badURL))
+            return
+        }
+        var relPath = url.path
+        if relPath.hasPrefix("/") { relPath.removeFirst() }
+        if relPath.isEmpty { relPath = "index.html" }
+
+        let fileURL = bundleDir.appendingPathComponent(relPath).standardizedFileURL
+        guard fileURL.path.hasPrefix(bundleDir.standardizedFileURL.path),
+              let data = try? Data(contentsOf: fileURL) else {
+            urlSchemeTask.didFailWithError(URLError(.fileDoesNotExist))
+            return
+        }
+
+        let mime = Self.mimeType(for: fileURL.pathExtension)
+        let response = URLResponse(
+            url: url,
+            mimeType: mime,
+            expectedContentLength: data.count,
+            textEncodingName: mime.hasPrefix("text/") || mime.contains("javascript") ? "utf-8" : nil
+        )
+        urlSchemeTask.didReceive(response)
+        urlSchemeTask.didReceive(data)
+        urlSchemeTask.didFinish()
+    }
+
+    func webView(_ webView: WKWebView, stop urlSchemeTask: any WKURLSchemeTask) {}
+
+    private static func mimeType(for ext: String) -> String {
+        switch ext.lowercased() {
+        case "html": return "text/html"
+        case "js", "mjs": return "application/javascript"
+        case "css": return "text/css"
+        case "svg": return "image/svg+xml"
+        case "png": return "image/png"
+        case "jpg", "jpeg": return "image/jpeg"
+        case "woff2": return "font/woff2"
+        default: return "application/octet-stream"
+        }
+    }
+}
+
+/// Serves vault-relative images over `notes-vault:///<relative-path>` strictly scoped to the active vault root.
+final class VaultAssetSchemeHandler: NSObject, WKURLSchemeHandler {
+    private let vaultURLProvider: () -> URL
+
+    init(vaultURLProvider: @escaping () -> URL) {
+        self.vaultURLProvider = vaultURLProvider
+    }
+
+    func webView(_ webView: WKWebView, start urlSchemeTask: any WKURLSchemeTask) {
+        guard let url = urlSchemeTask.request.url else {
+            urlSchemeTask.didFailWithError(URLError(.badURL))
+            return
+        }
+        var relPath = url.path.removingPercentEncoding ?? url.path
+        if relPath.hasPrefix("/") { relPath.removeFirst() }
+
+        let root = vaultURLProvider().standardizedFileURL
+        let fileURL = root.appendingPathComponent(relPath).standardizedFileURL
+        guard fileURL.path.hasPrefix(root.path + "/"),
+              let data = try? Data(contentsOf: fileURL) else {
+            urlSchemeTask.didFailWithError(URLError(.fileDoesNotExist))
+            return
+        }
+
+        let mime: String
+        switch fileURL.pathExtension.lowercased() {
+        case "png": mime = "image/png"
+        case "jpg", "jpeg": mime = "image/jpeg"
+        case "gif": mime = "image/gif"
+        case "webp": mime = "image/webp"
+        case "svg": mime = "image/svg+xml"
+        default: mime = "application/octet-stream"
+        }
+
+        let response = URLResponse(url: url, mimeType: mime, expectedContentLength: data.count, textEncodingName: nil)
+        urlSchemeTask.didReceive(response)
+        urlSchemeTask.didReceive(data)
+        urlSchemeTask.didFinish()
+    }
+
+    func webView(_ webView: WKWebView, stop urlSchemeTask: any WKURLSchemeTask) {}
+}
+
+@MainActor
+final class EditorBridgeController {
+    weak var webView: WKWebView?
+    var isReady = false
+    private var pendingLoad: (markdown: String, path: String, readOnly: Bool)?
+    private var pendingTheme: (style: String, mode: String)?
+    private var pendingZoom: Double?
+
+    func loadDocument(markdown: String, path: String, readOnly: Bool) {
+        guard isReady, let webView else {
+            pendingLoad = (markdown, path, readOnly)
+            return
+        }
+        pendingLoad = nil
+        let payload: [String: Any] = [
+            "markdown": markdown,
+            "path": path,
+            "readOnly": readOnly
+        ]
+        callJS("window.notesBridge?.loadDocument", jsonObject: payload, in: webView)
+    }
+
+    func setTheme(style: AppThemeStyle, scheme: ColorScheme) {
+        let mode = scheme == .dark ? "dark" : "light"
+        guard isReady, let webView else {
+            pendingTheme = (style.rawValue, mode)
+            return
+        }
+        pendingTheme = nil
+        callJS("window.notesBridge?.setTheme", jsonObject: ["theme": style.rawValue, "mode": mode], in: webView)
+    }
+
+    func setZoom(_ zoom: Double) {
+        guard isReady, let webView else {
+            pendingZoom = zoom
+            return
+        }
+        pendingZoom = nil
+        webView.evaluateJavaScript("window.notesBridge?.setZoom(\(zoom))", completionHandler: nil)
+    }
+
+    func setReadOnly(_ readOnly: Bool) {
+        guard isReady, let webView else { return }
+        webView.evaluateJavaScript("window.notesBridge?.setReadOnly(\(readOnly ? "true" : "false"))", completionHandler: nil)
+    }
+
+    func scrollToHeading(_ index: Int) {
+        guard isReady, let webView else { return }
+        webView.evaluateJavaScript("window.notesBridge?.scrollToHeading(\(index))", completionHandler: nil)
+    }
+
+    func runFormatCommand(_ command: String) {
+        guard isReady, let webView else { return }
+        let escaped = command.replacingOccurrences(of: "'", with: "\\'")
+        webView.evaluateJavaScript("window.notesBridge?.runFormatCommand('\(escaped)')", completionHandler: nil)
+    }
+
+    func openFind() {
+        guard isReady, let webView else { return }
+        webView.evaluateJavaScript("window.notesBridge?.openFind()", completionHandler: nil)
+    }
+
+    func flushSave() {
+        guard isReady, let webView else { return }
+        webView.evaluateJavaScript("window.notesBridge?.flushSave()", completionHandler: nil)
+    }
+
+    func markReady() {
+        isReady = true
+        if let theme = pendingTheme, let webView {
+            pendingTheme = nil
+            callJS("window.notesBridge?.setTheme", jsonObject: ["theme": theme.style, "mode": theme.mode], in: webView)
+        }
+        if let zoom = pendingZoom, let webView {
+            pendingZoom = nil
+            webView.evaluateJavaScript("window.notesBridge?.setZoom(\(zoom))", completionHandler: nil)
+        }
+        if let load = pendingLoad {
+            loadDocument(markdown: load.markdown, path: load.path, readOnly: load.readOnly)
+        }
+    }
+
+    private func callJS(_ fn: String, jsonObject: [String: Any], in webView: WKWebView) {
+        guard let data = try? JSONSerialization.data(withJSONObject: jsonObject),
+              let json = String(data: data, encoding: .utf8) else { return }
+        webView.evaluateJavaScript("\(fn)(\(json))", completionHandler: nil)
+    }
+}
+
+struct WebEditorView: NSViewRepresentable {
+    let store: VaultStore
+    let controller: EditorBridgeController
+    let themeStyle: AppThemeStyle
+    let colorScheme: ColorScheme
+    let zoom: Double
+    let noteID: String
+    let loadGeneration: Int
+    let markdown: String
+    let isReadOnly: Bool
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(store: store, controller: controller)
+    }
+
+    func makeNSView(context: Context) -> WKWebView {
+        let config = WKWebViewConfiguration()
+        config.userContentController.add(context.coordinator, name: "notesBridge")
+
+        let bundleURL = Bundle.main.url(forResource: "EditorBundle", withExtension: nil)
+            ?? Bundle.module.url(forResource: "EditorBundle", withExtension: nil)
+        if let bundleURL {
+            config.setURLSchemeHandler(EditorBundleSchemeHandler(bundleDir: bundleURL), forURLScheme: "notes-editor")
+        }
+        let vaultStore = store
+        config.setURLSchemeHandler(
+            VaultAssetSchemeHandler { vaultStore.vaultMode.url },
+            forURLScheme: "notes-vault"
+        )
+
+        let webView = WKWebView(frame: .zero, configuration: config)
+        webView.setValue(false, forKey: "drawsBackground")
+        webView.navigationDelegate = context.coordinator
+        controller.webView = webView
+
+        if let url = URL(string: "notes-editor://app/index.html") {
+            webView.load(URLRequest(url: url))
+        }
+        return webView
+    }
+
+    func updateNSView(_ webView: WKWebView, context: Context) {
+        let coord = context.coordinator
+        if coord.lastThemeStyle != themeStyle || coord.lastColorScheme != colorScheme {
+            coord.lastThemeStyle = themeStyle
+            coord.lastColorScheme = colorScheme
+            controller.setTheme(style: themeStyle, scheme: colorScheme)
+        }
+        if coord.lastZoom != zoom {
+            coord.lastZoom = zoom
+            controller.setZoom(zoom)
+        }
+        if coord.lastNoteID != noteID || coord.lastLoadGeneration != loadGeneration {
+            coord.lastNoteID = noteID
+            coord.lastLoadGeneration = loadGeneration
+            coord.lastReadOnly = isReadOnly
+            controller.loadDocument(markdown: markdown, path: noteID, readOnly: isReadOnly)
+        } else if coord.lastReadOnly != isReadOnly {
+            coord.lastReadOnly = isReadOnly
+            controller.setReadOnly(isReadOnly)
+        }
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
+        let store: VaultStore
+        let controller: EditorBridgeController
+        var lastNoteID: String?
+        var lastLoadGeneration: Int = -1
+        var lastThemeStyle: AppThemeStyle?
+        var lastColorScheme: ColorScheme?
+        var lastZoom: Double = 0
+        var lastReadOnly: Bool?
+
+        init(store: VaultStore, controller: EditorBridgeController) {
+            self.store = store
+            self.controller = controller
+        }
+
+        func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+            guard let body = message.body as? [String: Any],
+                  let type = body["type"] as? String else { return }
+
+            switch type {
+            case "ready":
+                controller.markReady()
+
+            case "documentLoaded":
+                store.updateInspectorMetrics(
+                    headings: Self.parseHeadings(body["headings"]),
+                    wordCount: body["wordCount"] as? Int,
+                    lineCount: body["lineCount"] as? Int
+                )
+
+            case "contentChanged":
+                guard let path = body["path"] as? String,
+                      let markdown = body["markdown"] as? String else { return }
+                store.handleWebEditorContentChanged(
+                    path: path,
+                    markdown: markdown,
+                    headings: Self.parseHeadings(body["headings"]),
+                    wordCount: body["wordCount"] as? Int,
+                    lineCount: body["lineCount"] as? Int
+                )
+
+            case "openWikiLink":
+                if let target = body["target"] as? String {
+                    store.openWikiLink(target)
+                }
+
+            case "openExternalURL":
+                if let urlStr = body["url"] as? String, let url = URL(string: urlStr) {
+                    NSWorkspace.shared.open(url)
+                }
+
+            case "copyText":
+                if let text = body["text"] as? String {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(text, forType: .string)
+                }
+
+            default:
+                break
+            }
+        }
+
+        private static func parseHeadings(_ raw: Any?) -> [NoteHeading] {
+            guard let list = raw as? [[String: Any]] else { return [] }
+            return list.compactMap { item in
+                guard let level = item["level"] as? Int,
+                      let text = item["text"] as? String,
+                      let index = item["index"] as? Int else { return nil }
+                return NoteHeading(id: index, level: level, text: text, index: index)
+            }
+        }
+    }
+}

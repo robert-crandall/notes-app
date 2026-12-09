@@ -1,0 +1,9 @@
+.DS_Store
+.build/
+build/
+.swiftpm/
+editor/node_modules/
+editor/bun.lock
+Sources/NotesApp/Resources/EditorBundle/
+*.xcodeproj/
+dist/

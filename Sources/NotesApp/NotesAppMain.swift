@@ -1,0 +1,166 @@
+import SwiftUI
+import AppKit
+
+@main
+struct NotesAppMain: App {
+    @State private var store: VaultStore
+
+    init() {
+        let initialMode = Self.parseCommandLineArgs()
+        _store = State(initialValue: VaultStore(initialMode: initialMode))
+        NSApplication.shared.setActivationPolicy(.regular)
+        NSApplication.shared.activate(ignoringOtherApps: true)
+    }
+
+    var body: some Scene {
+        WindowGroup("Notes") {
+            ContentView(store: store)
+                .frame(minWidth: 960, minHeight: 640)
+        }
+        .windowStyle(.titleBar)
+        .defaultSize(width: 1280, height: 840)
+        .commands {
+            CommandGroup(replacing: .newItem) {
+                Button("New Note in Inbox") {
+                    store.createNote(title: "Untitled Note", folder: "inbox")
+                }
+                .keyboardShortcut("n", modifiers: .command)
+
+                Button("Quick Switcher / Open Quickly…") {
+                    store.showQuickSwitcher.toggle()
+                }
+                .keyboardShortcut("k", modifiers: .command)
+
+                Button("Open Vault Folder…") {
+                    store.openVaultFolderPanel(writable: false)
+                }
+                .keyboardShortcut("o", modifiers: .command)
+
+                Button("Open Quickly") {
+                    store.showQuickSwitcher.toggle()
+                }
+                .keyboardShortcut("o", modifiers: [.command, .shift])
+
+                Divider()
+
+                Button("Reload Vault") {
+                    store.reloadVault()
+                }
+                .keyboardShortcut("r", modifiers: .command)
+
+                Button("Sync Vault") {
+                    store.triggerSync()
+                }
+                .keyboardShortcut("s", modifiers: [.command, .shift])
+            }
+
+            CommandMenu("Note") {
+                Button("Find in Note…") {
+                    store.editorController.openFind()
+                }
+                .keyboardShortcut("f", modifiers: .command)
+
+                Button("Rename Note…") {
+                    store.showRenamePrompt = true
+                }
+                .keyboardShortcut("r", modifiers: [.command, .shift])
+
+                Divider()
+
+                Button(store.selectedNote?.isArchived == true ? "Restore from Archive" : "Archive Note") {
+                    store.toggleArchiveForSelectedNote()
+                }
+                .keyboardShortcut("a", modifiers: [.command, .shift])
+
+                Button("Toggle WYSIWYG / Raw Markdown") {
+                    store.toggleEditorSurfaceMode()
+                }
+                .keyboardShortcut("m", modifiers: [.command, .option])
+
+                Divider()
+
+                Button("Toggle Sidebar") {
+                    store.showSidebar.toggle()
+                }
+                .keyboardShortcut("0", modifiers: .command)
+
+                Button("Toggle Inspector") {
+                    store.showInspector.toggle()
+                    if store.showInspector && store.inspectorTab == .history {
+                        store.refreshSelectedNoteHistory()
+                    }
+                }
+                .keyboardShortcut("0", modifiers: [.command, .option])
+
+                Button("Show Git History") {
+                    store.inspectorTab = .history
+                    store.showInspector = true
+                    store.refreshSelectedNoteHistory()
+                }
+                .keyboardShortcut("h", modifiers: [.command, .shift])
+
+                Divider()
+
+                Button("Bigger Text") {
+                    store.editorZoom = min(1.5, store.editorZoom + 0.1)
+                }
+                .keyboardShortcut("+", modifiers: .command)
+
+                Button("Smaller Text") {
+                    store.editorZoom = max(0.8, store.editorZoom - 0.1)
+                }
+                .keyboardShortcut("-", modifiers: .command)
+
+                Button("Reset Text Size") {
+                    store.editorZoom = 1.0
+                }
+                .keyboardShortcut("0", modifiers: [.command, .control])
+            }
+
+            CommandMenu("Format") {
+                Button("Bold") { store.editorController.runFormatCommand("bold") }
+                    .keyboardShortcut("b", modifiers: .command)
+                Button("Italic") { store.editorController.runFormatCommand("italic") }
+                    .keyboardShortcut("i", modifiers: .command)
+                Button("Inline Code") { store.editorController.runFormatCommand("code") }
+                    .keyboardShortcut("e", modifiers: .command)
+                Divider()
+                Button("Heading 1") { store.editorController.runFormatCommand("h1") }
+                    .keyboardShortcut("1", modifiers: [.command, .option])
+                Button("Heading 2") { store.editorController.runFormatCommand("h2") }
+                    .keyboardShortcut("2", modifiers: [.command, .option])
+                Button("Heading 3") { store.editorController.runFormatCommand("h3") }
+                    .keyboardShortcut("3", modifiers: [.command, .option])
+                Divider()
+                Button("Bullet List") { store.editorController.runFormatCommand("bulletList") }
+                Button("Numbered List") { store.editorController.runFormatCommand("orderedList") }
+                Button("Checklist") { store.editorController.runFormatCommand("taskList") }
+                    .keyboardShortcut("l", modifiers: [.command, .shift])
+                Button("Blockquote") { store.editorController.runFormatCommand("blockquote") }
+                Button("Code Block") { store.editorController.runFormatCommand("codeBlock") }
+                Button("Insert Table") { store.editorController.runFormatCommand("table") }
+                Button("Note Alert") { store.editorController.runFormatCommand("callout-note") }
+                Button("Divider") { store.editorController.runFormatCommand("hr") }
+            }
+        }
+    }
+
+    private static func parseCommandLineArgs() -> VaultMode {
+        let args = CommandLine.arguments
+        if args.contains("--sandbox") {
+            let dest = VaultStore.defaultSandboxURL
+            if FileManager.default.fileExists(atPath: dest.path) {
+                return .sandboxWritable(dest)
+            }
+            return .liveReadOnly(VaultStore.defaultLiveVaultURL)
+        }
+        if let vaultIdx = args.firstIndex(of: "--vault"), args.indices.contains(vaultIdx + 1) {
+            let url = URL(fileURLWithPath: args[vaultIdx + 1])
+            if args.contains("--writable") {
+                return .customWritable(url)
+            }
+            return .liveReadOnly(url)
+        }
+        return .liveReadOnly(VaultStore.defaultLiveVaultURL)
+    }
+}

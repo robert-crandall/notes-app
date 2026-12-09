@@ -1,0 +1,431 @@
+import { Extension, Node, mergeAttributes } from "@tiptap/core";
+import { Plugin, PluginKey } from "@tiptap/pm/state";
+import StarterKit from "@tiptap/starter-kit";
+import Highlight from "@tiptap/extension-highlight";
+import Image from "@tiptap/extension-image";
+import Link from "@tiptap/extension-link";
+import Placeholder from "@tiptap/extension-placeholder";
+import { Table, TableRow, TableHeader, TableCell } from "@tiptap/extension-table";
+import TaskList from "@tiptap/extension-task-list";
+import TaskItem from "@tiptap/extension-task-item";
+import { FindHighlightExtension } from "./find-bar";
+
+export interface EditorCallbacks {
+  onOpenWikiLink: (target: string, heading: string | null) => void;
+  onOpenExternalLink: (href: string) => void;
+  onCopyText: (text: string) => void;
+  resolveImageSrc: (src: string) => string;
+}
+
+const AlignedTableHeader = TableHeader.extend({
+  addAttributes() {
+    return {
+      ...this.parent?.(),
+      align: {
+        default: null,
+        parseHTML: (el) => el.style.textAlign || null,
+        renderHTML: (attrs) => (attrs.align ? { style: `text-align: ${attrs.align}` } : {}),
+      },
+    };
+  },
+});
+
+const AlignedTableCell = TableCell.extend({
+  addAttributes() {
+    return {
+      ...this.parent?.(),
+      align: {
+        default: null,
+        parseHTML: (el) => el.style.textAlign || null,
+        renderHTML: (attrs) => (attrs.align ? { style: `text-align: ${attrs.align}` } : {}),
+      },
+    };
+  },
+});
+
+const CalloutNode = Node.create({
+  name: "callout",
+  group: "block",
+  content: "block+",
+  defining: true,
+  addAttributes() {
+    return {
+      kind: { default: "note" },
+      title: { default: null },
+      fold: { default: null },
+    };
+  },
+  parseHTML() {
+    return [{ tag: "div[data-callout]" }];
+  },
+  renderHTML({ node, HTMLAttributes }) {
+    const kind = String(node.attrs.kind || "note").toLowerCase();
+    const label = node.attrs.title || kind.charAt(0).toUpperCase() + kind.slice(1);
+    return [
+      "div",
+      mergeAttributes(HTMLAttributes, {
+        "data-callout": kind,
+        class: `callout callout-${kind}`,
+      }),
+      ["div", { class: "callout-title", contenteditable: "false" }, label],
+      ["div", { class: "callout-body" }, 0],
+    ];
+  },
+});
+
+function createWikiLinkNode(callbacks: EditorCallbacks) {
+  return Node.create({
+    name: "wikiLink",
+    group: "inline",
+    inline: true,
+    atom: true,
+    selectable: true,
+    addAttributes() {
+      return {
+        target: { default: "" },
+        heading: { default: null },
+        blockId: { default: null },
+        alias: { default: null },
+      };
+    },
+    parseHTML() {
+      return [{ tag: "span[data-wiki-link]" }];
+    },
+    renderHTML({ node, HTMLAttributes }) {
+      const display =
+        node.attrs.alias ||
+        (node.attrs.heading ? `${node.attrs.target}#${node.attrs.heading}` : node.attrs.target);
+      return [
+        "span",
+        mergeAttributes(HTMLAttributes, {
+          "data-wiki-link": node.attrs.target,
+          class: "wiki-link",
+        }),
+        display,
+      ];
+    },
+    addNodeView() {
+      return ({ node }) => {
+        const span = document.createElement("span");
+        span.className = "wiki-link";
+        span.dataset.wikiLink = String(node.attrs.target || "");
+        const display =
+          node.attrs.alias ||
+          (node.attrs.heading ? `${node.attrs.target}#${node.attrs.heading}` : node.attrs.target);
+        span.textContent = String(display || "");
+        span.addEventListener("click", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          callbacks.onOpenWikiLink(
+            String(node.attrs.target || ""),
+            node.attrs.heading ? String(node.attrs.heading) : null,
+          );
+        });
+        return { dom: span };
+      };
+    },
+  });
+}
+
+const EmbedNode = Node.create({
+  name: "embed",
+  group: "block",
+  atom: true,
+  selectable: true,
+  addAttributes() {
+    return {
+      target: { default: "" },
+      heading: { default: null },
+      blockId: { default: null },
+      alias: { default: null },
+    };
+  },
+  parseHTML() {
+    return [{ tag: "div[data-embed]" }];
+  },
+  renderHTML({ node }) {
+    return [
+      "div",
+      { "data-embed": node.attrs.target, class: "embed-chip" },
+      `![[${node.attrs.target}${node.attrs.heading ? `#${node.attrs.heading}` : ""}]]`,
+    ];
+  },
+});
+
+const MathInlineNode = Node.create({
+  name: "mathInline",
+  group: "inline",
+  inline: true,
+  content: "text*",
+  marks: "",
+  code: true,
+  parseHTML() {
+    return [{ tag: "code[data-math-inline]" }];
+  },
+  renderHTML() {
+    return ["code", { "data-math-inline": "", class: "math-inline" }, 0];
+  },
+});
+
+const MathBlockNode = Node.create({
+  name: "mathBlock",
+  group: "block",
+  content: "text*",
+  marks: "",
+  code: true,
+  defining: true,
+  parseHTML() {
+    return [{ tag: "pre[data-math-block]" }];
+  },
+  renderHTML() {
+    return ["pre", { "data-math-block": "", class: "math-block" }, ["code", 0]];
+  },
+});
+
+const FootnoteReferenceNode = Node.create({
+  name: "footnoteReference",
+  group: "inline",
+  inline: true,
+  atom: true,
+  selectable: true,
+  addAttributes() {
+    return { label: { default: "" } };
+  },
+  parseHTML() {
+    return [{ tag: "sup[data-footnote-ref]" }];
+  },
+  renderHTML({ node }) {
+    return ["sup", { "data-footnote-ref": node.attrs.label, class: "footnote-ref" }, `[${node.attrs.label}]`];
+  },
+});
+
+const FootnoteDefinitionNode = Node.create({
+  name: "footnoteDefinition",
+  group: "block",
+  content: "block+",
+  addAttributes() {
+    return { label: { default: "" } };
+  },
+  parseHTML() {
+    return [{ tag: "div[data-footnote-def]" }];
+  },
+  renderHTML({ node }) {
+    return [
+      "div",
+      { "data-footnote-def": node.attrs.label, class: "footnote-def" },
+      ["span", { class: "footnote-def-label", contenteditable: "false" }, `[^${node.attrs.label}]:`],
+      ["div", { class: "footnote-def-body" }, 0],
+    ];
+  },
+});
+
+const DirectiveNode = Node.create({
+  name: "directive",
+  group: "block",
+  content: "block+",
+  defining: true,
+  addAttributes() {
+    return {
+      name: { default: "" },
+      attrs: { default: {} },
+    };
+  },
+  parseHTML() {
+    return [{ tag: "div[data-directive]" }];
+  },
+  renderHTML({ node }) {
+    return ["div", { "data-directive": node.attrs.name, class: "directive-block" }, 0];
+  },
+});
+
+const ColumnListNode = Node.create({
+  name: "columnList",
+  group: "block",
+  content: "column+",
+  isolating: true,
+  parseHTML() {
+    return [{ tag: "div[data-column-list]" }];
+  },
+  renderHTML() {
+    return ["div", { "data-column-list": "", class: "column-list" }, 0];
+  },
+});
+
+const ColumnNode = Node.create({
+  name: "column",
+  content: "block+",
+  isolating: true,
+  addAttributes() {
+    return { width: { default: null } };
+  },
+  parseHTML() {
+    return [{ tag: "div[data-column]" }];
+  },
+  renderHTML({ node }) {
+    const style = node.attrs.width ? `flex: 0 0 ${node.attrs.width}%` : "flex: 1";
+    return ["div", { "data-column": "", class: "column-item", style }, 0];
+  },
+});
+
+const RawBlockNode = Node.create({
+  name: "rawBlock",
+  group: "block",
+  atom: true,
+  selectable: true,
+  addAttributes() {
+    return { source: { default: "" } };
+  },
+  parseHTML() {
+    return [{ tag: "pre[data-raw-block]" }];
+  },
+  renderHTML({ node }) {
+    return ["pre", { "data-raw-block": "", class: "raw-block" }, String(node.attrs.source || "")];
+  },
+});
+
+const RawInlineNode = Node.create({
+  name: "rawInline",
+  group: "inline",
+  inline: true,
+  atom: true,
+  selectable: true,
+  addAttributes() {
+    return { source: { default: "" } };
+  },
+  parseHTML() {
+    return [{ tag: "code[data-raw-inline]" }];
+  },
+  renderHTML({ node }) {
+    return ["code", { "data-raw-inline": "", class: "raw-inline" }, String(node.attrs.source || "")];
+  },
+});
+
+function createVaultImageExtension(callbacks: EditorCallbacks) {
+  return Image.extend({
+    addNodeView() {
+      return ({ node }) => {
+        const img = document.createElement("img");
+        img.className = "vault-image";
+        img.src = callbacks.resolveImageSrc(String(node.attrs.src || ""));
+        if (node.attrs.alt) img.alt = String(node.attrs.alt);
+        if (node.attrs.title) img.title = String(node.attrs.title);
+        return { dom: img };
+      };
+    },
+  });
+}
+
+function createCodeBlockChromeExtension(callbacks: EditorCallbacks) {
+  return Extension.create({
+    name: "codeBlockChrome",
+    addProseMirrorPlugins() {
+      return [
+        new Plugin({
+          key: new PluginKey("codeBlockChrome"),
+          props: {
+            nodeViews: {
+              codeBlock: (initialNode) => {
+                let currentNode = initialNode;
+                const wrapper = document.createElement("div");
+                wrapper.className = "code-block-wrap";
+
+                const header = document.createElement("div");
+                header.className = "code-block-header";
+                header.contentEditable = "false";
+
+                const langLabel = document.createElement("span");
+                langLabel.className = "code-block-lang";
+                langLabel.textContent = String(currentNode.attrs.language || "text");
+
+                const copyBtn = document.createElement("button");
+                copyBtn.type = "button";
+                copyBtn.className = "code-block-copy";
+                copyBtn.textContent = "Copy";
+                let resetTimer: number | null = null;
+                copyBtn.addEventListener("click", (e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  callbacks.onCopyText(currentNode.textContent);
+                  copyBtn.textContent = "Copied";
+                  copyBtn.classList.add("is-copied");
+                  if (resetTimer !== null) window.clearTimeout(resetTimer);
+                  resetTimer = window.setTimeout(() => {
+                    copyBtn.textContent = "Copy";
+                    copyBtn.classList.remove("is-copied");
+                    resetTimer = null;
+                  }, 1400);
+                });
+
+                header.append(langLabel, copyBtn);
+
+                const pre = document.createElement("pre");
+                pre.className = "code-block";
+                const code = document.createElement("code");
+                pre.appendChild(code);
+
+                wrapper.append(header, pre);
+
+                return {
+                  dom: wrapper,
+                  contentDOM: code,
+                  update(updatedNode) {
+                    if (updatedNode.type !== currentNode.type) return false;
+                    currentNode = updatedNode;
+                    langLabel.textContent = String(updatedNode.attrs.language || "text");
+                    return true;
+                  },
+                  destroy() {
+                    if (resetTimer !== null) window.clearTimeout(resetTimer);
+                  },
+                };
+              },
+            },
+          },
+        }),
+      ];
+    },
+  });
+}
+
+export function buildExtensions(callbacks: EditorCallbacks) {
+  return [
+    StarterKit.configure({
+      link: false,
+      underline: false,
+      heading: { levels: [1, 2, 3, 4, 5, 6] },
+      codeBlock: {
+        HTMLAttributes: { class: "code-block" },
+      },
+    }),
+    createCodeBlockChromeExtension(callbacks),
+    FindHighlightExtension,
+    Link.configure({
+      openOnClick: false,
+      autolink: true,
+      HTMLAttributes: { class: "md-link" },
+    }),
+    Highlight,
+    TaskList,
+    TaskItem.configure({ nested: true }),
+    Table.configure({ resizable: false }),
+    TableRow,
+    AlignedTableHeader,
+    AlignedTableCell,
+    createVaultImageExtension(callbacks),
+    CalloutNode,
+    createWikiLinkNode(callbacks),
+    EmbedNode,
+    MathInlineNode,
+    MathBlockNode,
+    FootnoteReferenceNode,
+    FootnoteDefinitionNode,
+    DirectiveNode,
+    ColumnListNode,
+    ColumnNode,
+    RawBlockNode,
+    RawInlineNode,
+    Placeholder.configure({
+      placeholder: "Start writing, or type / for commands...",
+    }),
+  ];
+}
