@@ -348,7 +348,7 @@ struct ContentView: View {
                 noteID: note.id,
                 loadGeneration: store.editorLoadGeneration,
                 markdown: store.editorText,
-                isReadOnly: store.vaultMode.isReadOnly
+                isReadOnly: false
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
@@ -359,7 +359,7 @@ struct ContentView: View {
                     set: { store.updateEditorText($0) }
                 ),
                 palette: palette,
-                isEditable: !store.vaultMode.isReadOnly,
+                isEditable: true,
                 onTextChange: { store.updateEditorText($0) }
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)

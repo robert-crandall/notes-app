@@ -59,8 +59,8 @@ struct NotesAppMain: App {
     @State private var store: VaultStore
 
     init() {
-        let initialMode = Self.parseCommandLineArgs()
-        let vaultStore = VaultStore(initialMode: initialMode)
+        let initialVaultURL = Self.parseCommandLineArgs()
+        let vaultStore = VaultStore(initialVaultURL: initialVaultURL)
         _store = State(initialValue: vaultStore)
         NSApplication.shared.setActivationPolicy(.regular)
         NSApplication.shared.activate(ignoringOtherApps: true)
@@ -89,7 +89,7 @@ struct NotesAppMain: App {
                 .keyboardShortcut("k", modifiers: .command)
 
                 Button("Open Vault Folder…") {
-                    store.openVaultFolderPanel(writable: true)
+                    store.openVaultFolderPanel()
                 }
                 .keyboardShortcut("o", modifiers: .command)
 
@@ -213,20 +213,17 @@ struct NotesAppMain: App {
         }
     }
 
-    private static func parseCommandLineArgs() -> VaultMode {
+    private static func parseCommandLineArgs() -> URL {
         let args = CommandLine.arguments
-        let readOnly = args.contains("--read-only")
-        if args.contains("--sandbox") {
-            let dest = VaultStore.defaultSandboxURL
-            if FileManager.default.fileExists(atPath: dest.path) {
-                return readOnly ? .liveReadOnly(dest) : .sandboxWritable(dest)
-            }
-            return .liveReadOnly(VaultStore.defaultLiveVaultURL)
+        if let removedFlag = args.first(where: { $0 == "--read-only" || $0 == "--sandbox" }) {
+            FileHandle.standardError.write(
+                Data("NotesApp: \(removedFlag) is no longer supported; pass --vault <path> to open a specific folder.\n".utf8)
+            )
+            exit(EXIT_FAILURE)
         }
         if let vaultIdx = args.firstIndex(of: "--vault"), args.indices.contains(vaultIdx + 1) {
-            let url = URL(fileURLWithPath: args[vaultIdx + 1])
-            return readOnly ? .liveReadOnly(url) : .liveWritable(url)
+            return URL(fileURLWithPath: args[vaultIdx + 1])
         }
-        return readOnly ? .liveReadOnly(VaultStore.defaultLiveVaultURL) : .liveWritable(VaultStore.defaultLiveVaultURL)
+        return VaultStore.defaultLiveVaultURL
     }
 }

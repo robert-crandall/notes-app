@@ -145,44 +145,12 @@ struct SidebarView: View {
         HStack(spacing: 8) {
             Menu {
                 Button {
-                    store.openVaultFolderPanel(writable: true)
+                    store.openVaultFolderPanel()
                 } label: {
                     Label("Open Vault Folder…", systemImage: "folder")
                 }
 
-                Button {
-                    store.openVaultFolderPanel(writable: false)
-                } label: {
-                    Label("Open Vault Folder (Read-Only)…", systemImage: "folder.badge.questionmark")
-                }
-
                 Divider()
-
-                Button {
-                    store.switchToLiveWritable()
-                } label: {
-                    Label("Live Vault (Writable)", systemImage: store.vaultMode.isLiveWritable ? "checkmark" : "pencil")
-                }
-
-                Button {
-                    store.switchToLiveReadOnly()
-                } label: {
-                    Label("Live Vault (Read-Only)", systemImage: store.vaultMode.isReadOnly ? "checkmark" : "lock")
-                }
-
-                Button {
-                    store.switchToSandbox(forceReset: false)
-                } label: {
-                    Label("Sandbox Copy", systemImage: store.vaultMode.isSandbox ? "checkmark" : "shippingbox")
-                }
-
-                Divider()
-
-                Button {
-                    store.switchToSandbox(forceReset: true)
-                } label: {
-                    Label("Reset Sandbox from Live Vault", systemImage: "arrow.counterclockwise")
-                }
 
                 Button {
                     store.reloadVault()
@@ -191,10 +159,10 @@ struct SidebarView: View {
                 }
             } label: {
                 HStack(spacing: 6) {
-                    Circle()
-                        .fill(store.vaultMode.isReadOnly ? palette.accent : palette.success)
-                        .frame(width: 7, height: 7)
-                    Text(store.vaultMode.badgeTitle)
+                    Image(systemName: "folder")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(palette.inkSecondary)
+                    Text(store.vaultName)
                         .font(.system(size: 12.5, weight: .medium))
                         .foregroundStyle(palette.inkPrimary)
                         .lineLimit(1)

@@ -1,4 +1,4 @@
-.PHONY: build-editor test-editor build run run-sandbox run-live app install reinstall test clean
+.PHONY: build-editor test-editor build run run-live app install reinstall test clean
 
 build-editor:
 	cd editor && bun run typecheck && bun run build
@@ -11,9 +11,6 @@ build: build-editor
 
 run: build
 	swift run NotesApp
-
-run-sandbox: build
-	swift run NotesApp --sandbox
 
 VAULT ?= $(HOME)/Notes
 

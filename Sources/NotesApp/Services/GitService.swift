@@ -264,36 +264,8 @@ actor GitService {
         return results
     }
 
-    func createSandboxClone(from sourceURL: URL, to destinationURL: URL, forceReset: Bool = false) async throws {
-        let fm = FileManager.default
-        if fm.fileExists(atPath: destinationURL.path) {
-            if forceReset {
-                try fm.removeItem(at: destinationURL)
-            } else {
-                return
-            }
-        }
-
-        let cloneRes = await runProcess(
-            executable: "/usr/bin/git",
-            arguments: ["clone", "--no-hardlinks", sourceURL.path, destinationURL.path],
-            workingDirectory: nil
-        )
-        guard cloneRes.exitCode == 0 else {
-            throw GitServiceError.commandFailed(command: "git clone", exitCode: cloneRes.exitCode, stderr: cloneRes.stderr)
-        }
-
-        // Disconnect origin so sandbox can never push to a remote
-        _ = await runProcess(
-            executable: "/usr/bin/git",
-            arguments: ["remote", "remove", "origin"],
-            workingDirectory: destinationURL
-        )
-    }
-
-    func sync(in repoURL: URL, isSandbox: Bool) async throws -> String {
-        if !isSandbox,
-           let customSync = ProcessInfo.processInfo.environment["NOTES_SYNC_CMD"],
+    func sync(in repoURL: URL) async throws -> String {
+        if let customSync = ProcessInfo.processInfo.environment["NOTES_SYNC_CMD"],
            !customSync.isEmpty,
            FileManager.default.isExecutableFile(atPath: customSync) {
             let res = await runProcess(
@@ -328,22 +300,15 @@ actor GitService {
             }
             let formatter = DateFormatter()
             formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
-            let prefix = isSandbox ? "sandbox sync" : "notes sync"
             let commitRes = await runProcess(
                 executable: "/usr/bin/git",
-                arguments: ["commit", "-m", "\(prefix): \(formatter.string(from: Date()))"],
+                arguments: ["commit", "-m", "notes sync: \(formatter.string(from: Date()))"],
                 workingDirectory: repoURL
             )
             guard commitRes.exitCode == 0 else {
                 throw GitServiceError.commandFailed(command: "git commit", exitCode: commitRes.exitCode, stderr: commitRes.stderr)
             }
             committedCount = dirty.components(separatedBy: .newlines).count
-        }
-
-        if isSandbox {
-            return committedCount == 0
-                ? "Sandbox is already clean"
-                : "Committed \(committedCount) change\(committedCount == 1 ? "" : "s") in sandbox"
         }
 
         // Pull and push if an origin remote is configured

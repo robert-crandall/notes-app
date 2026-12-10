@@ -14,9 +14,9 @@ final class VaultStore {
         }
         return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Notes")
     }
-    static let defaultSandboxURL = URL(fileURLWithPath: "/tmp/notes-app-sandbox-vault")
 
-    var vaultMode: VaultMode
+    var vaultURL: URL
+    var vaultName: String { vaultURL.lastPathComponent }
     var allNotes: [NoteItem] = []
     var rootFolders: [FolderNode] = []
     var rootLooseNotes: [NoteItem] = []
@@ -127,12 +127,8 @@ final class VaultStore {
         }
     }
 
-    init(initialMode: VaultMode? = nil) {
-        if let initialMode {
-            self.vaultMode = initialMode
-        } else {
-            self.vaultMode = .liveWritable(Self.defaultLiveVaultURL)
-        }
+    init(initialVaultURL: URL? = nil) {
+        self.vaultURL = initialVaultURL ?? Self.defaultLiveVaultURL
         let defaults = UserDefaults.standard
         if let rawStyle = defaults.string(forKey: "notesapp.themeStyle"),
            let style = AppThemeStyle(rawValue: rawStyle) {
@@ -165,8 +161,8 @@ final class VaultStore {
 
     private func startWatchingVault() {
         vaultWatcher?.stop()
-        let rootPath = vaultMode.url.path
-        vaultWatcher = VaultWatcher(url: vaultMode.url) { [weak self] changedPaths in
+        let rootPath = vaultURL.path
+        vaultWatcher = VaultWatcher(url: vaultURL) { [weak self] changedPaths in
             Task { @MainActor [weak self] in
                 self?.handleExternalFileEvents(changedPaths, rootPath: rootPath)
             }
@@ -178,7 +174,7 @@ final class VaultStore {
         if Date().timeIntervalSince(lastInternalWriteAt) < 1.0 { return }
 
         if let currentID = selectedNoteID {
-            let currentFullPath = vaultMode.url.appendingPathComponent(currentID).path
+            let currentFullPath = vaultURL.appendingPathComponent(currentID).path
             if paths.contains(currentFullPath) {
                 let diskContent = try? String(contentsOfFile: currentFullPath, encoding: .utf8)
                 if let diskContent, diskContent != editorText {
@@ -191,7 +187,7 @@ final class VaultStore {
 
     func reloadSelectedNoteFromDisk() {
         guard let currentID = selectedNoteID else { return }
-        let fileURL = vaultMode.url.appendingPathComponent(currentID)
+        let fileURL = vaultURL.appendingPathComponent(currentID)
         guard let diskContent = try? String(contentsOf: fileURL, encoding: .utf8) else { return }
         externalChangeDetected = false
         editorText = diskContent
@@ -203,7 +199,7 @@ final class VaultStore {
     // MARK: - Vault Loading & Indexing
 
     func reloadVault() {
-        let rootURL = vaultMode.url
+        let rootURL = vaultURL
         let fm = FileManager.default
 
         let ignoredTopLevel: Set<String> = [".git", ".obsidian", ".obsidian.mobile", ".DS_Store"]
@@ -389,7 +385,6 @@ final class VaultStore {
             guard let existing = allNotes.first(where: { $0.id == path }),
                   existing.content != markdown else { return }
         }
-        guard !vaultMode.isReadOnly else { return }
         persistText(markdown, forNoteID: path)
     }
 
@@ -465,7 +460,7 @@ final class VaultStore {
         guard newText != editorText else { return }
         editorText = newText
 
-        guard !vaultMode.isReadOnly, let noteID = selectedNoteID else { return }
+        guard let noteID = selectedNoteID else { return }
 
         saveTask?.cancel()
         saveTask = Task { [weak self] in
@@ -479,15 +474,14 @@ final class VaultStore {
     func flushPendingSave() -> Bool {
         saveTask?.cancel()
         saveTask = nil
-        guard !vaultMode.isReadOnly,
-              let note = selectedNote,
+        guard let note = selectedNote,
               editorText != note.content else { return true }
         return persistText(editorText, forNoteID: note.id)
     }
 
     @discardableResult
     private func persistText(_ text: String, forNoteID noteID: String) -> Bool {
-        let fileURL = vaultMode.url.appendingPathComponent(noteID)
+        let fileURL = vaultURL.appendingPathComponent(noteID)
         do {
             lastInternalWriteAt = Date()
             try text.write(to: fileURL, atomically: true, encoding: .utf8)
@@ -532,10 +526,6 @@ final class VaultStore {
 
     func toggleCheckbox(atLineIndex lineIndex: Int) {
         guard let note = selectedNote else { return }
-        if vaultMode.isReadOnly {
-            promptSwitchToSandbox(reason: "Read-only mode: enable editing to toggle checkboxes.")
-            return
-        }
         var lines = editorText.components(separatedBy: "\n")
         guard lines.indices.contains(lineIndex) else { return }
         let line = lines[lineIndex]
@@ -556,17 +546,13 @@ final class VaultStore {
     // MARK: - Create Note (Plain Markdown, no YAML frontmatter)
 
     func createNote(title rawTitle: String, folder: String = "inbox") {
-        if vaultMode.isReadOnly {
-            promptSwitchToSandbox(reason: "Read-only mode: enable editing to create notes.")
-            return
-        }
         let cleanTitle = rawTitle
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(of: "/", with: "-")
         let finalTitle = cleanTitle.isEmpty ? "Untitled Note" : cleanTitle
         let relPath = folder.isEmpty ? "\(finalTitle).md" : "\(folder)/\(finalTitle).md"
-        let destURL = uniqueURL(for: vaultMode.url.appendingPathComponent(relPath))
-        let actualRel = destURL.path.replacingOccurrences(of: vaultMode.url.path + "/", with: "")
+        let destURL = uniqueURL(for: vaultURL.appendingPathComponent(relPath))
+        let actualRel = destURL.path.replacingOccurrences(of: vaultURL.path + "/", with: "")
 
         do {
             try FileManager.default.createDirectory(
@@ -594,20 +580,16 @@ final class VaultStore {
 
     func renameSelectedNote(to rawNewTitle: String, announceUndo: Bool = true) {
         guard let note = selectedNote else { return }
-        if vaultMode.isReadOnly {
-            promptSwitchToSandbox(reason: "Read-only mode: enable editing to rename notes.")
-            return
-        }
         let cleanTitle = rawNewTitle
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(of: "/", with: "-")
         guard !cleanTitle.isEmpty, cleanTitle != note.title else { return }
 
         flushPendingSave()
-        let srcURL = vaultMode.url.appendingPathComponent(note.relativePath)
+        let srcURL = vaultURL.appendingPathComponent(note.relativePath)
         let newRel = note.folderPath.isEmpty ? "\(cleanTitle).md" : "\(note.folderPath)/\(cleanTitle).md"
-        let dstURL = uniqueURL(for: vaultMode.url.appendingPathComponent(newRel))
-        let actualRel = dstURL.path.replacingOccurrences(of: vaultMode.url.path + "/", with: "")
+        let dstURL = uniqueURL(for: vaultURL.appendingPathComponent(newRel))
+        let actualRel = dstURL.path.replacingOccurrences(of: vaultURL.path + "/", with: "")
         let oldTitle = note.title
 
         do {
@@ -643,17 +625,13 @@ final class VaultStore {
     }
 
     func archiveNote(_ note: NoteItem) {
-        if vaultMode.isReadOnly {
-            promptSwitchToSandbox(reason: "Read-only mode: enable editing to archive notes.")
-            return
-        }
         guard !note.isArchived else { return }
         flushPendingSave()
 
-        let srcURL = vaultMode.url.appendingPathComponent(note.relativePath)
+        let srcURL = vaultURL.appendingPathComponent(note.relativePath)
         let targetRel = "_archive/\(note.relativePath)"
-        let dstURL = uniqueURL(for: vaultMode.url.appendingPathComponent(targetRel))
-        let actualArchivedRel = dstURL.path.replacingOccurrences(of: vaultMode.url.path + "/", with: "")
+        let dstURL = uniqueURL(for: vaultURL.appendingPathComponent(targetRel))
+        let actualArchivedRel = dstURL.path.replacingOccurrences(of: vaultURL.path + "/", with: "")
 
         do {
             try FileManager.default.createDirectory(
@@ -685,17 +663,13 @@ final class VaultStore {
     }
 
     func unarchiveNote(_ note: NoteItem, announceUndo: Bool = true) {
-        if vaultMode.isReadOnly {
-            promptSwitchToSandbox(reason: "Read-only mode: enable editing to restore archived notes.")
-            return
-        }
         guard note.isArchived, note.relativePath.hasPrefix("_archive/") else { return }
         flushPendingSave()
 
         let originalRel = String(note.relativePath.dropFirst("_archive/".count))
-        let srcURL = vaultMode.url.appendingPathComponent(note.relativePath)
-        let dstURL = uniqueURL(for: vaultMode.url.appendingPathComponent(originalRel))
-        let actualRestoredRel = dstURL.path.replacingOccurrences(of: vaultMode.url.path + "/", with: "")
+        let srcURL = vaultURL.appendingPathComponent(note.relativePath)
+        let dstURL = uniqueURL(for: vaultURL.appendingPathComponent(originalRel))
+        let actualRestoredRel = dstURL.path.replacingOccurrences(of: vaultURL.path + "/", with: "")
 
         do {
             try FileManager.default.createDirectory(
@@ -732,16 +706,11 @@ final class VaultStore {
     }
 
     func deleteNote(_ note: NoteItem) {
-        if vaultMode.isReadOnly {
-            promptSwitchToSandbox(reason: "Read-only mode: enable editing to delete notes.")
-            return
-        }
-        let vaultRoot = vaultMode.url
+        let vaultRoot = vaultURL
 
         let performDelete: @MainActor () -> Void = { [weak self] in
             guard let self,
-                  !self.vaultMode.isReadOnly,
-                  self.vaultMode.url.standardizedFileURL == vaultRoot.standardizedFileURL else { return }
+                  self.vaultURL.standardizedFileURL == vaultRoot.standardizedFileURL else { return }
             guard self.flushPendingSave() else { return }
 
             let srcURL = vaultRoot.appendingPathComponent(note.relativePath)
@@ -777,7 +746,7 @@ final class VaultStore {
                     details: "TRASH \(srcURL.path)\n\(error.localizedDescription)",
                     retryAction: { [weak self] in
                         guard let self,
-                              self.vaultMode.url.standardizedFileURL == vaultRoot.standardizedFileURL else { return }
+                              self.vaultURL.standardizedFileURL == vaultRoot.standardizedFileURL else { return }
                         self.deleteNote(note)
                     }
                 )
@@ -795,18 +764,13 @@ final class VaultStore {
     }
 
     private func restoreDeletedNote(from trashedURL: URL, toOriginalRelativePath relativePath: String, inVaultRoot vaultRoot: URL, title: String) {
-        guard !vaultMode.isReadOnly else {
-            promptSwitchToSandbox(reason: "Read-only mode: enable editing to restore notes.")
-            return
-        }
-        guard vaultMode.url.standardizedFileURL == vaultRoot.standardizedFileURL else {
+        guard vaultURL.standardizedFileURL == vaultRoot.standardizedFileURL else {
             showToast("Switch back to \(vaultRoot.lastPathComponent) to undo delete.")
             return
         }
         let performRestore: @MainActor () -> Void = { [weak self] in
             guard let self,
-                  !self.vaultMode.isReadOnly,
-                  self.vaultMode.url.standardizedFileURL == vaultRoot.standardizedFileURL else { return }
+                  self.vaultURL.standardizedFileURL == vaultRoot.standardizedFileURL else { return }
             guard self.flushPendingSave() else { return }
             let dstURL = self.uniqueURL(for: vaultRoot.appendingPathComponent(relativePath))
             let restoredRel = dstURL.path.replacingOccurrences(of: vaultRoot.path + "/", with: "")
@@ -854,96 +818,28 @@ final class VaultStore {
         }
     }
 
-    // MARK: - Sandbox / Vault Switching
+    // MARK: - Vault Switching
 
-    func switchToSandbox(forceReset: Bool = false) {
-        guard !isSwitchingVault else { return }
-        isSwitchingVault = true
-        errorBanner = nil
-
-        let source = Self.defaultLiveVaultURL
-        let dest = Self.defaultSandboxURL
-        let currentSelection = selectedNoteID
-
-        Task { [weak self] in
-            guard let self else { return }
-            do {
-                try await gitService.createSandboxClone(from: source, to: dest, forceReset: forceReset)
-                vaultMode = .sandboxWritable(dest)
-                selectedNoteID = currentSelection
-                selectedFolderPath = nil
-                reloadVault()
-                startWatchingVault()
-                isSwitchingVault = false
-                showToast(forceReset ? "Reset sandbox copy from live vault" : "Switched to writable sandbox copy")
-            } catch {
-                isSwitchingVault = false
-                errorBanner = ErrorBanner(
-                    summary: "Failed to create sandbox copy",
-                    details: error.localizedDescription,
-                    retryAction: { [weak self] in self?.switchToSandbox(forceReset: forceReset) }
-                )
-            }
-        }
-    }
-
-    func openVaultFolderPanel(writable: Bool = true) {
+    func openVaultFolderPanel() {
         guard !isSwitchingVault else { return }
         let panel = NSOpenPanel()
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = false
-        panel.message = writable
-            ? "Choose a Markdown vault folder to open"
-            : "Choose a Markdown vault folder to open (read-only)"
+        panel.message = "Choose a Markdown vault folder to open"
         guard panel.runModal() == .OK, let url = panel.url else { return }
+        isSwitchingVault = true
         editorController.flushSave { [weak self] _ in
-            guard let self, self.flushPendingSave() else { return }
-            if writable {
-                UserDefaults.standard.set(url.path, forKey: "notesapp.vaultPath")
-            }
-            self.vaultMode = writable ? .liveWritable(url) : .liveReadOnly(url)
+            guard let self else { return }
+            defer { self.isSwitchingVault = false }
+            guard self.flushPendingSave() else { return }
+            UserDefaults.standard.set(url.path, forKey: "notesapp.vaultPath")
+            self.vaultURL = url
             self.selectedNoteID = nil
             self.selectedFolderPath = nil
             self.reloadVault()
             self.startWatchingVault()
-            self.showToast("Opened \(url.lastPathComponent)\(writable ? "" : " (Read-Only)")")
-        }
-    }
-
-    func switchToLiveWritable() {
-        switchLiveMode(readOnly: false)
-    }
-
-    func switchToLiveReadOnly() {
-        switchLiveMode(readOnly: true)
-    }
-
-    private func switchLiveMode(readOnly: Bool) {
-        guard !isSwitchingVault else { return }
-        let targetURL = vaultMode.isSandbox ? Self.defaultLiveVaultURL : vaultMode.url
-        let targetMode: VaultMode = readOnly ? .liveReadOnly(targetURL) : .liveWritable(targetURL)
-        guard vaultMode != targetMode else { return }
-
-        editorController.flushSave { [weak self] _ in
-            guard let self, !self.isSwitchingVault else { return }
-            guard self.flushPendingSave() else { return }
-            let currentSelection = self.selectedNoteID
-            let sameDirectory = self.vaultMode.url.standardizedFileURL == targetURL.standardizedFileURL
-            self.vaultMode = targetMode
-            if !sameDirectory {
-                self.selectedNoteID = currentSelection
-                self.selectedFolderPath = nil
-                self.reloadVault()
-                self.startWatchingVault()
-            }
-            self.showToast(readOnly ? "Switched to Live Vault (Read-Only)" : "Switched to Live Vault (Writable)")
-        }
-    }
-
-    private func promptSwitchToSandbox(reason: String) {
-        showToast(reason, undoLabel: "Enable Editing") { [weak self] in
-            self?.switchToLiveWritable()
+            self.showToast("Opened \(url.lastPathComponent)")
         }
     }
 
@@ -1078,7 +974,7 @@ final class VaultStore {
     // MARK: - Git Status, History & Sync
 
     func refreshGitStatus() {
-        let url = vaultMode.url
+        let url = vaultURL
         Task {
             let status = await gitService.status(in: url)
             self.gitStatus = status
@@ -1092,7 +988,7 @@ final class VaultStore {
             return
         }
         isLoadingHistory = true
-        let url = vaultMode.url
+        let url = vaultURL
         let relPath = note.relativePath
 
         historyTask = Task {
@@ -1104,27 +1000,17 @@ final class VaultStore {
     }
 
     func triggerSync() {
-        if vaultMode.isReadOnly {
-            promptSwitchToSandbox(reason: "Read-only mode: enable editing to sync the vault.")
-            return
-        }
         guard !isSyncing else { return }
         flushPendingSave()
         isSyncing = true
         errorBanner = nil
 
-        let url = vaultMode.url
-        let isSandbox: Bool
-        if case .sandboxWritable = vaultMode {
-            isSandbox = true
-        } else {
-            isSandbox = false
-        }
+        let url = vaultURL
 
         Task { [weak self] in
             guard let self else { return }
             do {
-                let message = try await gitService.sync(in: url, isSandbox: isSandbox)
+                let message = try await gitService.sync(in: url)
                 self.isSyncing = false
                 self.reloadVault()
                 self.showToast(message)
