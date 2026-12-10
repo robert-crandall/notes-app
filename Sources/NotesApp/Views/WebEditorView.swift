@@ -106,6 +106,24 @@ final class EditorBridgeController {
     private var pendingTheme: (style: String, mode: String)?
     private var pendingZoom: Double?
 
+    func attach(webView: WKWebView) {
+        self.webView = webView
+        resetBridgeState()
+    }
+
+    func detach(webView: WKWebView) {
+        guard self.webView === webView else { return }
+        self.webView = nil
+        resetBridgeState()
+    }
+
+    private func resetBridgeState() {
+        isReady = false
+        pendingLoad = nil
+        pendingTheme = nil
+        pendingZoom = nil
+    }
+
     func loadDocument(markdown: String, path: String, readOnly: Bool) {
         guard isReady, let webView else {
             pendingLoad = (markdown, path, readOnly)
@@ -177,7 +195,10 @@ final class EditorBridgeController {
         }
     }
 
-    func markReady() {
+    func markReady(from sourceWebView: WKWebView? = nil) {
+        if let sourceWebView, self.webView !== sourceWebView {
+            return
+        }
         isReady = true
         if let theme = pendingTheme, let webView {
             pendingTheme = nil
@@ -232,12 +253,17 @@ struct WebEditorView: NSViewRepresentable {
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.setValue(false, forKey: "drawsBackground")
         webView.navigationDelegate = context.coordinator
-        controller.webView = webView
+        controller.attach(webView: webView)
 
         if let url = URL(string: "notes-editor://app/index.html") {
             webView.load(URLRequest(url: url))
         }
         return webView
+    }
+
+    static func dismantleNSView(_ nsView: WKWebView, coordinator: Coordinator) {
+        nsView.configuration.userContentController.removeScriptMessageHandler(forName: "notesBridge")
+        coordinator.controller.detach(webView: nsView)
     }
 
     func updateNSView(_ webView: WKWebView, context: Context) {
@@ -284,7 +310,7 @@ struct WebEditorView: NSViewRepresentable {
 
             switch type {
             case "ready":
-                controller.markReady()
+                controller.markReady(from: message.webView)
 
             case "documentLoaded":
                 store.updateInspectorMetrics(
