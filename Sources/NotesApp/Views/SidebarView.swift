@@ -134,18 +134,24 @@ struct SidebarView: View {
         HStack(spacing: 8) {
             Menu {
                 Button {
-                    store.openVaultFolderPanel(writable: false)
+                    store.openVaultFolderPanel(writable: true)
                 } label: {
-                    Label("Open Vault Folder (Read-Only)…", systemImage: "folder")
+                    Label("Open Vault Folder…", systemImage: "folder")
                 }
 
                 Button {
-                    store.openVaultFolderPanel(writable: true)
+                    store.openVaultFolderPanel(writable: false)
                 } label: {
-                    Label("Open Vault Folder (Writable)…", systemImage: "folder.badge.gearshape")
+                    Label("Open Vault Folder (Read-Only)…", systemImage: "folder.badge.questionmark")
                 }
 
                 Divider()
+
+                Button {
+                    store.switchToLiveWritable()
+                } label: {
+                    Label("Live Vault (Writable)", systemImage: store.vaultMode.isLiveWritable ? "checkmark" : "pencil")
+                }
 
                 Button {
                     store.switchToLiveReadOnly()
@@ -156,7 +162,7 @@ struct SidebarView: View {
                 Button {
                     store.switchToSandbox(forceReset: false)
                 } label: {
-                    Label("Sandbox Copy (Writable)", systemImage: !store.vaultMode.isReadOnly ? "checkmark" : "pencil")
+                    Label("Sandbox Copy", systemImage: store.vaultMode.isSandbox ? "checkmark" : "shippingbox")
                 }
 
                 Divider()

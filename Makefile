@@ -18,7 +18,7 @@ run-sandbox: build
 VAULT ?= $(HOME)/Notes
 
 run-live: build
-	swift run NotesApp --vault "$(VAULT)" --writable
+	swift run NotesApp --vault "$(VAULT)"
 
 app:
 	bash scripts/build-app.sh

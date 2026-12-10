@@ -84,7 +84,7 @@ final class VaultStore {
         if let initialMode {
             self.vaultMode = initialMode
         } else {
-            self.vaultMode = .liveReadOnly(Self.defaultLiveVaultURL)
+            self.vaultMode = .liveWritable(Self.defaultLiveVaultURL)
         }
         let defaults = UserDefaults.standard
         if let rawStyle = defaults.string(forKey: "notesapp.themeStyle"),
@@ -460,7 +460,7 @@ final class VaultStore {
     func toggleCheckbox(atLineIndex lineIndex: Int) {
         guard let note = selectedNote else { return }
         if vaultMode.isReadOnly {
-            promptSwitchToSandbox(reason: "Read-only mode: switch to Sandbox Copy to toggle checkboxes.")
+            promptSwitchToSandbox(reason: "Read-only mode: enable editing to toggle checkboxes.")
             return
         }
         var lines = editorText.components(separatedBy: "\n")
@@ -484,7 +484,7 @@ final class VaultStore {
 
     func createNote(title rawTitle: String, folder: String = "inbox") {
         if vaultMode.isReadOnly {
-            promptSwitchToSandbox(reason: "Read-only mode: switch to Sandbox Copy to create notes.")
+            promptSwitchToSandbox(reason: "Read-only mode: enable editing to create notes.")
             return
         }
         let cleanTitle = rawTitle
@@ -522,7 +522,7 @@ final class VaultStore {
     func renameSelectedNote(to rawNewTitle: String, announceUndo: Bool = true) {
         guard let note = selectedNote else { return }
         if vaultMode.isReadOnly {
-            promptSwitchToSandbox(reason: "Read-only mode: switch to Sandbox Copy to rename notes.")
+            promptSwitchToSandbox(reason: "Read-only mode: enable editing to rename notes.")
             return
         }
         let cleanTitle = rawNewTitle
@@ -571,7 +571,7 @@ final class VaultStore {
 
     func archiveNote(_ note: NoteItem) {
         if vaultMode.isReadOnly {
-            promptSwitchToSandbox(reason: "Read-only mode: switch to Sandbox Copy to archive notes.")
+            promptSwitchToSandbox(reason: "Read-only mode: enable editing to archive notes.")
             return
         }
         guard !note.isArchived else { return }
@@ -613,7 +613,7 @@ final class VaultStore {
 
     func unarchiveNote(_ note: NoteItem, announceUndo: Bool = true) {
         if vaultMode.isReadOnly {
-            promptSwitchToSandbox(reason: "Read-only mode: switch to Sandbox Copy to restore archived notes.")
+            promptSwitchToSandbox(reason: "Read-only mode: enable editing to restore archived notes.")
             return
         }
         guard note.isArchived, note.relativePath.hasPrefix("_archive/") else { return }
@@ -697,37 +697,61 @@ final class VaultStore {
         }
     }
 
-    func openVaultFolderPanel(writable: Bool = false) {
+    func openVaultFolderPanel(writable: Bool = true) {
+        guard !isSwitchingVault else { return }
         let panel = NSOpenPanel()
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = false
         panel.message = writable
-            ? "Choose a Markdown vault folder to open (writable)"
+            ? "Choose a Markdown vault folder to open"
             : "Choose a Markdown vault folder to open (read-only)"
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        flushPendingSave()
-        UserDefaults.standard.set(url.path, forKey: "notesapp.vaultPath")
-        vaultMode = writable ? .customWritable(url) : .liveReadOnly(url)
-        selectedNoteID = nil
-        reloadVault()
-        startWatchingVault()
-        showToast("Opened \(url.lastPathComponent) (\(writable ? "Writable" : "Read-Only"))")
+        editorController.flushSave { [weak self] _ in
+            guard let self, self.flushPendingSave() else { return }
+            if writable {
+                UserDefaults.standard.set(url.path, forKey: "notesapp.vaultPath")
+            }
+            self.vaultMode = writable ? .liveWritable(url) : .liveReadOnly(url)
+            self.selectedNoteID = nil
+            self.reloadVault()
+            self.startWatchingVault()
+            self.showToast("Opened \(url.lastPathComponent)\(writable ? "" : " (Read-Only)")")
+        }
+    }
+
+    func switchToLiveWritable() {
+        switchLiveMode(readOnly: false)
     }
 
     func switchToLiveReadOnly() {
-        flushPendingSave()
-        let currentSelection = selectedNoteID
-        vaultMode = .liveReadOnly(Self.defaultLiveVaultURL)
-        selectedNoteID = currentSelection
-        reloadVault()
-        startWatchingVault()
-        showToast("Switched to Live Vault (Read-Only)")
+        switchLiveMode(readOnly: true)
+    }
+
+    private func switchLiveMode(readOnly: Bool) {
+        guard !isSwitchingVault else { return }
+        let targetURL = vaultMode.isSandbox ? Self.defaultLiveVaultURL : vaultMode.url
+        let targetMode: VaultMode = readOnly ? .liveReadOnly(targetURL) : .liveWritable(targetURL)
+        guard vaultMode != targetMode else { return }
+
+        editorController.flushSave { [weak self] _ in
+            guard let self, !self.isSwitchingVault else { return }
+            guard self.flushPendingSave() else { return }
+            let currentSelection = self.selectedNoteID
+            let sameDirectory = self.vaultMode.url.standardizedFileURL == targetURL.standardizedFileURL
+            self.vaultMode = targetMode
+            if !sameDirectory {
+                self.selectedNoteID = currentSelection
+                self.reloadVault()
+                self.startWatchingVault()
+            }
+            self.showToast(readOnly ? "Switched to Live Vault (Read-Only)" : "Switched to Live Vault (Writable)")
+        }
     }
 
     private func promptSwitchToSandbox(reason: String) {
-        showToast(reason, undoLabel: "Use Sandbox") { [weak self] in
-            self?.switchToSandbox(forceReset: false)
+        showToast(reason, undoLabel: "Enable Editing") { [weak self] in
+            self?.switchToLiveWritable()
         }
     }
 
@@ -889,7 +913,7 @@ final class VaultStore {
 
     func triggerSync() {
         if vaultMode.isReadOnly {
-            promptSwitchToSandbox(reason: "Live vault is read-only. Switch to Sandbox to test Git sync.")
+            promptSwitchToSandbox(reason: "Read-only mode: enable editing to sync the vault.")
             return
         }
         guard !isSyncing else { return }
