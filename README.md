@@ -1,4 +1,4 @@
-# Notes App
+# Slate
 
 A fast, native macOS SwiftUI + AppKit Markdown notes app for a Git-backed plain-Markdown vault.
 
@@ -17,10 +17,10 @@ cd editor && bun install && cd ..
 # Build editor bundle + Swift app and launch
 make run
 
-# Build standalone macOS app bundle (build/Notes.app) or refresh /Applications/Notes.app
+# Build standalone macOS app bundle (build/Slate.app) or refresh /Applications/Slate.app
 make app
 make install
-make reinstall  # Install and launch /Applications/Notes.app
+make reinstall  # Install and launch /Applications/Slate.app
 
 # Run editor round-trip tests and verify Swift build
 make test

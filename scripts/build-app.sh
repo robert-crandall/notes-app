@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-APP_NAME="Notes"
+APP_NAME="Slate"
 APP_BUNDLE="$ROOT_DIR/build/${APP_NAME}.app"
 CONTENTS_DIR="$APP_BUNDLE/Contents"
 MACOS_DIR="$CONTENTS_DIR/MacOS"
@@ -30,6 +30,13 @@ done
 iconutil -c icns "$ICONSET_DIR" -o "$TMP_ICON_DIR/AppIcon.icns"
 
 echo "==> Assembling ${APP_BUNDLE}..."
+LEGACY_BUILD_APP="$ROOT_DIR/build/Notes.app"
+if [ "$LEGACY_BUILD_APP" != "$APP_BUNDLE" ] && [ -d "$LEGACY_BUILD_APP" ]; then
+  LEGACY_BUILD_ID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$LEGACY_BUILD_APP/Contents/Info.plist" 2>/dev/null || true)"
+  if [ "$LEGACY_BUILD_ID" = "app.notes.markdown" ]; then
+    rm -rf "$LEGACY_BUILD_APP"
+  fi
+fi
 rm -rf "$APP_BUNDLE"
 mkdir -p "$MACOS_DIR" "$RESOURCES_DIR"
 
@@ -43,7 +50,7 @@ if [ -d "$SPM_BUNDLE" ]; then
   cp -R "$SPM_BUNDLE" "$RESOURCES_DIR/"
 fi
 
-cat > "$CONTENTS_DIR/Info.plist" <<'PLIST'
+cat > "$CONTENTS_DIR/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -51,7 +58,7 @@ cat > "$CONTENTS_DIR/Info.plist" <<'PLIST'
   <key>CFBundleDevelopmentRegion</key>
   <string>en</string>
   <key>CFBundleDisplayName</key>
-  <string>Notes</string>
+  <string>${APP_NAME}</string>
   <key>CFBundleExecutable</key>
   <string>NotesApp</string>
   <key>CFBundleIconFile</key>
@@ -61,7 +68,7 @@ cat > "$CONTENTS_DIR/Info.plist" <<'PLIST'
   <key>CFBundleInfoDictionaryVersion</key>
   <string>6.0</string>
   <key>CFBundleName</key>
-  <string>Notes</string>
+  <string>${APP_NAME}</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>

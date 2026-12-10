@@ -2,8 +2,9 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-APP_BUNDLE="$ROOT_DIR/build/Notes.app"
-DEST_APP="${INSTALL_DEST:-/Applications/Notes.app}"
+BUNDLE_ID="app.notes.markdown"
+APP_BUNDLE="$ROOT_DIR/build/Slate.app"
+DEST_APP="${INSTALL_DEST:-/Applications/Slate.app}"
 case "$DEST_APP" in
   /*.app)
     if [ "$DEST_APP" = "/.app" ]; then
@@ -12,12 +13,31 @@ case "$DEST_APP" in
     fi
     ;;
   *)
-    echo "INSTALL_DEST must be an absolute path ending in .app (e.g. /Applications/Notes.app), got: $DEST_APP" >&2
+    echo "INSTALL_DEST must be an absolute path ending in .app (e.g. /Applications/Slate.app), got: $DEST_APP" >&2
     exit 2
     ;;
 esac
+
+read_bundle_id() {
+  /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$1/Contents/Info.plist" 2>/dev/null || true
+}
+
+if [ -e "$DEST_APP" ]; then
+  EXISTING_BUNDLE_ID="$(read_bundle_id "$DEST_APP")"
+  if [ "$EXISTING_BUNDLE_ID" != "$BUNDLE_ID" ]; then
+    echo "Refusing to replace $DEST_APP: expected CFBundleIdentifier $BUNDLE_ID, got ${EXISTING_BUNDLE_ID:-unknown}." >&2
+    exit 2
+  fi
+fi
+
 DEST_DIR="$(dirname "$DEST_APP")"
-STAGING_APP="$DEST_DIR/.Notes.app.staging.$$"
+STAGING_APP="$DEST_DIR/.Slate.app.staging.$$"
+LEGACY_APP=""
+if [ -d "$DEST_DIR/Notes.app" ] && ! [ "$DEST_DIR/Notes.app" -ef "$DEST_APP" ]; then
+  if [ "$(read_bundle_id "$DEST_DIR/Notes.app")" = "$BUNDLE_ID" ]; then
+    LEGACY_APP="$DEST_DIR/Notes.app"
+  fi
+fi
 
 RELAUNCH=0
 for arg in "$@"; do
@@ -35,34 +55,46 @@ cleanup() {
 }
 trap cleanup EXIT
 
+quit_app_bundle() {
+  local app_path="$1"
+  local pattern="^$(printf '%s' "$app_path/Contents/MacOS/NotesApp" | sed 's/[][\.^$*+?{}()|]/\\&/g')( |\$)"
+  if pgrep -f "$pattern" >/dev/null 2>&1; then
+    WAS_RUNNING=1
+    echo "==> Quitting running $app_path..."
+    osascript -e 'on run argv' -e 'ignoring application responses' -e 'tell application (POSIX file (item 1 of argv) as text) to quit' -e 'end ignoring' -e 'end run' "$app_path" >/dev/null 2>&1 || true
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+      if ! pgrep -f "$pattern" >/dev/null 2>&1; then
+        break
+      fi
+      sleep 0.5
+    done
+    if pgrep -f "$pattern" >/dev/null 2>&1; then
+      echo "$app_path is still running; quit it manually and re-run the install." >&2
+      exit 1
+    fi
+  fi
+}
+
 bash "$ROOT_DIR/scripts/build-app.sh"
 
 echo "==> Staging new bundle next to $DEST_APP..."
 mkdir -p "$DEST_DIR"
 cp -R "$APP_BUNDLE" "$STAGING_APP"
 
-PROCESS_PATTERN="^$(printf '%s' "$DEST_APP/Contents/MacOS/NotesApp" | sed 's/[][\.^$*+?{}()|]/\\&/g')( |\$)"
-
 WAS_RUNNING=0
-if pgrep -f "$PROCESS_PATTERN" >/dev/null 2>&1; then
-  WAS_RUNNING=1
-  echo "==> Quitting running $DEST_APP..."
-  osascript -e 'on run argv' -e 'ignoring application responses' -e 'tell application (POSIX file (item 1 of argv) as text) to quit' -e 'end ignoring' -e 'end run' "$DEST_APP" >/dev/null 2>&1 || true
-  for _ in 1 2 3 4 5 6 7 8 9 10; do
-    if ! pgrep -f "$PROCESS_PATTERN" >/dev/null 2>&1; then
-      break
-    fi
-    sleep 0.5
-  done
-  if pgrep -f "$PROCESS_PATTERN" >/dev/null 2>&1; then
-    echo "Notes.app is still running; quit it manually and re-run the install." >&2
-    exit 1
-  fi
+quit_app_bundle "$DEST_APP"
+if [ -n "$LEGACY_APP" ]; then
+  quit_app_bundle "$LEGACY_APP"
 fi
 
 echo "==> Installing to $DEST_APP..."
 rm -rf "$DEST_APP"
 mv "$STAGING_APP" "$DEST_APP"
+
+if [ -n "$LEGACY_APP" ]; then
+  echo "==> Removing legacy $LEGACY_APP..."
+  rm -rf "$LEGACY_APP"
+fi
 
 if [ "$WAS_RUNNING" -eq 1 ] || [ "$RELAUNCH" -eq 1 ]; then
   echo "==> Launching $DEST_APP..."
