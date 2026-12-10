@@ -225,7 +225,7 @@ struct WebEditorView: NSViewRepresentable {
         }
         let vaultStore = store
         config.setURLSchemeHandler(
-            VaultAssetSchemeHandler { vaultStore.vaultMode.url },
+            VaultAssetSchemeHandler { vaultStore.vaultURL },
             forURLScheme: "notes-vault"
         )
 

@@ -14,11 +14,8 @@ A fast, native macOS SwiftUI + AppKit Markdown notes app for a Git-backed plain-
 # Install editor JS dependencies (once)
 cd editor && bun install && cd ..
 
-# Build editor bundle + Swift app and launch in edit mode (use `swift run NotesApp --read-only` to lock)
+# Build editor bundle + Swift app and launch
 make run
-
-# Launch against a writable sandbox clone in /tmp
-make run-sandbox
 
 # Build standalone macOS app bundle (build/Notes.app) or refresh /Applications/Notes.app
 make app
