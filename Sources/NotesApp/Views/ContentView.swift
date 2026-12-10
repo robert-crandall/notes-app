@@ -20,22 +20,31 @@ struct ContentView: View {
         ZStack {
             HStack(spacing: 0) {
                 if store.showSidebar {
+                    let compactChrome = store.useThreePaneLayout && store.showInspector
                     SidebarView(store: store, palette: palette)
-                        .frame(width: 268)
+                        .frame(width: store.useThreePaneLayout ? (compactChrome ? 204 : 228) : 268)
                     Rectangle()
                         .fill(palette.hairline)
                         .frame(width: 1)
+
+                    if store.useThreePaneLayout {
+                        NoteListPaneView(store: store, palette: palette)
+                            .frame(width: compactChrome ? 248 : 280)
+                        Rectangle()
+                            .fill(palette.hairline)
+                            .frame(width: 1)
+                    }
                 }
 
                 workspacePane
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .frame(minWidth: 360, maxWidth: .infinity, maxHeight: .infinity)
 
                 if store.showInspector {
                     Rectangle()
                         .fill(palette.hairline)
                         .frame(width: 1)
                     InspectorView(store: store, palette: palette)
-                        .frame(width: 316)
+                        .frame(width: store.isThreePaneVisible ? 292 : 316)
                 }
             }
             .background(palette.canvas)
@@ -68,6 +77,7 @@ struct ContentView: View {
         .animation(.easeOut(duration: 0.14), value: store.showQuickSwitcher)
         .animation(.easeOut(duration: 0.14), value: store.showInspector)
         .animation(.easeOut(duration: 0.14), value: store.showSidebar)
+        .animation(.easeOut(duration: 0.14), value: store.useThreePaneLayout)
         .animation(.easeOut(duration: 0.16), value: store.toast)
         .onChange(of: store.showRenamePrompt) { _, isShowing in
             if isShowing {
@@ -124,6 +134,22 @@ struct ContentView: View {
             }
             .buttonStyle(.plain)
             .help("Toggle Sidebar (⌘0)")
+
+            // Optional 3-Pane View toggle (⌃⌘3)
+            Button {
+                store.toggleThreePaneLayout()
+            } label: {
+                Image(systemName: "rectangle.split.3x1")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(store.isThreePaneVisible ? palette.accent : palette.inkMuted)
+                    .frame(width: 30, height: 30)
+                    .background(
+                        RoundedRectangle(cornerRadius: Radius.control)
+                            .fill(store.isThreePaneVisible ? palette.accentSoft : Color.clear)
+                    )
+            }
+            .buttonStyle(.plain)
+            .help("Toggle 3-Pane View (⌃⌘3)")
 
             // Breadcrumbs
             if let note = store.selectedNote {

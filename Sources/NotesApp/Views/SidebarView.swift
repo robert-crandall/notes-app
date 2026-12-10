@@ -50,8 +50,8 @@ struct SidebarView: View {
             VStack(spacing: 2) {
                 sectionRow(
                     section: .notes,
-                    icon: "folder",
-                    title: "Vault",
+                    icon: store.useThreePaneLayout ? "tray.full" : "folder",
+                    title: store.useThreePaneLayout ? "All Notes" : "Vault",
                     count: store.activeNoteCount
                 )
                 sectionRow(
@@ -75,8 +75,7 @@ struct SidebarView: View {
             // Main scrollable list / tree
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 2) {
-                    switch store.sidebarSection {
-                    case .notes:
+                    if store.useThreePaneLayout {
                         ForEach(store.rootFolders) { folder in
                             FolderTreeRow(
                                 folder: folder,
@@ -85,35 +84,47 @@ struct SidebarView: View {
                                 palette: palette
                             )
                         }
-                        if !store.rootLooseNotes.isEmpty {
-                            Text("VAULT ROOT")
-                                .font(.system(size: 11, weight: .semibold))
-                                .tracking(0.6)
-                                .foregroundStyle(palette.inkMuted)
-                                .padding(.horizontal, 12)
-                                .padding(.top, 14)
-                                .padding(.bottom, 4)
-
-                            ForEach(store.rootLooseNotes) { note in
-                                noteRow(note, depth: 0, showFolder: false)
+                    } else {
+                        switch store.sidebarSection {
+                        case .notes:
+                            ForEach(store.rootFolders) { folder in
+                                FolderTreeRow(
+                                    folder: folder,
+                                    depth: 0,
+                                    store: store,
+                                    palette: palette
+                                )
                             }
-                        }
+                            if !store.rootLooseNotes.isEmpty {
+                                Text("VAULT ROOT")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .tracking(0.6)
+                                    .foregroundStyle(palette.inkMuted)
+                                    .padding(.horizontal, 12)
+                                    .padding(.top, 14)
+                                    .padding(.bottom, 4)
 
-                    case .recent:
-                        if store.recentNotes.isEmpty {
-                            emptyStrip("No recent notes.")
-                        } else {
-                            ForEach(store.recentNotes) { note in
-                                noteRow(note, depth: 0, showFolder: true)
+                                ForEach(store.rootLooseNotes) { note in
+                                    noteRow(note, depth: 0, showFolder: false)
+                                }
                             }
-                        }
 
-                    case .archive:
-                        if store.archivedNotes.isEmpty {
-                            emptyStrip("Archive is empty.")
-                        } else {
-                            ForEach(store.archivedNotes) { note in
-                                archivedNoteRow(note)
+                        case .recent:
+                            if store.recentNotes.isEmpty {
+                                emptyStrip("No recent notes.")
+                            } else {
+                                ForEach(store.recentNotes) { note in
+                                    noteRow(note, depth: 0, showFolder: true)
+                                }
+                            }
+
+                        case .archive:
+                            if store.archivedNotes.isEmpty {
+                                emptyStrip("Archive is empty.")
+                            } else {
+                                ForEach(store.archivedNotes) { note in
+                                    archivedNoteRow(note)
+                                }
                             }
                         }
                     }
@@ -257,9 +268,17 @@ struct SidebarView: View {
     }
 
     private func sectionRow(section: SidebarSection, icon: String, title: String, count: Int) -> some View {
-        let active = store.sidebarSection == section
+        let active: Bool = {
+            if store.useThreePaneLayout && section == .notes {
+                return store.sidebarSection == .notes && store.selectedFolderPath == nil
+            }
+            return store.sidebarSection == section
+        }()
         return Button {
             store.sidebarSection = section
+            if section == .notes {
+                store.selectedFolderPath = nil
+            }
         } label: {
             HStack(spacing: 9) {
                 Image(systemName: icon)
@@ -490,95 +509,163 @@ private struct FolderTreeRow: View {
         store.expandedFolders.contains(folder.id)
     }
 
+    private var isSelectedFolder: Bool {
+        store.useThreePaneLayout &&
+        store.sidebarSection == .notes &&
+        store.selectedFolderPath == folder.id
+    }
+
+    private func toggleExpanded() {
+        if isExpanded {
+            store.expandedFolders.remove(folder.id)
+        } else {
+            store.expandedFolders.insert(folder.id)
+        }
+    }
+
     var body: some View {
+        let leadingIndent = CGFloat(depth) * 14 + 8
+
         VStack(alignment: .leading, spacing: 2) {
-            Button {
-                if isExpanded {
-                    store.expandedFolders.remove(folder.id)
-                } else {
-                    store.expandedFolders.insert(folder.id)
+            if store.useThreePaneLayout {
+                HStack(spacing: 0) {
+                    if folder.subfolders.isEmpty {
+                        Color.clear
+                            .frame(width: leadingIndent + 20, height: 36)
+                    } else {
+                        Button {
+                            toggleExpanded()
+                        } label: {
+                            Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(palette.inkMuted)
+                                .frame(width: 20, height: 36)
+                                .padding(.leading, leadingIndent)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(isExpanded ? "Collapse \(folder.name)" : "Expand \(folder.name)")
+                    }
+
+                    Button {
+                        store.sidebarSection = .notes
+                        store.selectedFolderPath = folder.id
+                    } label: {
+                        let showFilledFolder = isSelectedFolder || (!folder.subfolders.isEmpty && isExpanded)
+                        HStack(spacing: 6) {
+                            Image(systemName: showFilledFolder ? "folder.fill" : "folder")
+                                .font(.system(size: 13))
+                                .foregroundStyle(isSelectedFolder ? palette.accent : palette.inkSecondary)
+                                .frame(width: 16)
+
+                            Text(folder.name)
+                                .font(.system(size: 13.5, weight: isSelectedFolder ? .semibold : .medium))
+                                .foregroundStyle(palette.inkPrimary)
+                                .lineLimit(1)
+
+                            Spacer()
+
+                            Text("\(folder.totalNoteCount)")
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(palette.inkMuted)
+                        }
+                        .padding(.trailing, 10)
+                        .frame(maxWidth: .infinity, minHeight: 36)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
                 }
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(palette.inkMuted)
-                        .frame(width: 14)
+                .background(
+                    isSelectedFolder ? palette.selectionBg : Color.clear,
+                    in: RoundedRectangle(cornerRadius: Radius.control)
+                )
+            } else {
+                Button {
+                    toggleExpanded()
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(palette.inkMuted)
+                            .frame(width: 14)
 
-                    Image(systemName: isExpanded ? "folder.fill" : "folder")
-                        .font(.system(size: 13))
-                        .foregroundStyle(palette.inkSecondary)
-                        .frame(width: 16)
+                        Image(systemName: isExpanded ? "folder.fill" : "folder")
+                            .font(.system(size: 13))
+                            .foregroundStyle(palette.inkSecondary)
+                            .frame(width: 16)
 
-                    Text(folder.name)
-                        .font(.system(size: 13.5, weight: .medium))
-                        .foregroundStyle(palette.inkPrimary)
-                        .lineLimit(1)
+                        Text(folder.name)
+                            .font(.system(size: 13.5, weight: .medium))
+                            .foregroundStyle(palette.inkPrimary)
+                            .lineLimit(1)
 
-                    Spacer()
+                        Spacer()
 
-                    Text("\(folder.totalNoteCount)")
-                        .font(.system(size: 11, design: .monospaced))
-                        .foregroundStyle(palette.inkMuted)
+                        Text("\(folder.totalNoteCount)")
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(palette.inkMuted)
+                    }
+                    .padding(.leading, leadingIndent)
+                    .padding(.trailing, 10)
+                    .frame(maxWidth: .infinity, minHeight: 36)
+                    .contentShape(Rectangle())
                 }
-                .padding(.leading, CGFloat(depth) * 14 + 8)
-                .padding(.trailing, 10)
-                .frame(height: 36)
-                .contentShape(Rectangle())
+                .buttonStyle(.plain)
             }
-            .buttonStyle(.plain)
 
             if isExpanded {
                 ForEach(folder.subfolders) { sub in
                     FolderTreeRow(folder: sub, depth: depth + 1, store: store, palette: palette)
                 }
 
-                ForEach(folder.notes) { note in
-                    let selected = store.selectedNoteID == note.id
-                    let isDirty = store.gitStatus.dirtyPaths.contains(note.relativePath)
-                    Button {
-                        store.selectNote(note)
-                    } label: {
-                        HStack(spacing: 8) {
-                            Image(systemName: "doc.text")
-                                .font(.system(size: 12.5))
-                                .foregroundStyle(selected ? palette.accent : palette.inkMuted)
-                                .frame(width: 16)
-
-                            Text(note.title)
-                                .font(.system(size: 13.5, weight: selected ? .medium : .regular))
-                                .foregroundStyle(palette.inkPrimary)
-                                .lineLimit(1)
-
-                            Spacer()
-
-                            if isDirty {
-                                Circle()
-                                    .fill(palette.warning)
-                                    .frame(width: 6, height: 6)
-                            }
-                        }
-                        .padding(.leading, CGFloat(depth + 1) * 14 + 14)
-                        .padding(.trailing, 10)
-                        .frame(height: 36)
-                        .background(
-                            selected ? palette.selectionBg : Color.clear,
-                            in: RoundedRectangle(cornerRadius: Radius.control)
-                        )
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .contextMenu {
+                if !store.useThreePaneLayout {
+                    ForEach(folder.notes) { note in
+                        let selected = store.selectedNoteID == note.id
+                        let isDirty = store.gitStatus.dirtyPaths.contains(note.relativePath)
                         Button {
-                            store.archiveNote(note)
+                            store.selectNote(note)
                         } label: {
-                            Label("Archive Note", systemImage: "archivebox")
+                            HStack(spacing: 8) {
+                                Image(systemName: "doc.text")
+                                    .font(.system(size: 12.5))
+                                    .foregroundStyle(selected ? palette.accent : palette.inkMuted)
+                                    .frame(width: 16)
+
+                                Text(note.title)
+                                    .font(.system(size: 13.5, weight: selected ? .medium : .regular))
+                                    .foregroundStyle(palette.inkPrimary)
+                                    .lineLimit(1)
+
+                                Spacer()
+
+                                if isDirty {
+                                    Circle()
+                                        .fill(palette.warning)
+                                        .frame(width: 6, height: 6)
+                                }
+                            }
+                            .padding(.leading, CGFloat(depth + 1) * 14 + 14)
+                            .padding(.trailing, 10)
+                            .frame(height: 36)
+                            .background(
+                                selected ? palette.selectionBg : Color.clear,
+                                in: RoundedRectangle(cornerRadius: Radius.control)
+                            )
+                            .contentShape(Rectangle())
                         }
-                        Divider()
-                        Button(role: .destructive) {
-                            store.deleteNote(note)
-                        } label: {
-                            Label("Move to Trash", systemImage: "trash")
+                        .buttonStyle(.plain)
+                        .contextMenu {
+                            Button {
+                                store.archiveNote(note)
+                            } label: {
+                                Label("Archive Note", systemImage: "archivebox")
+                            }
+                            Divider()
+                            Button(role: .destructive) {
+                                store.deleteNote(note)
+                            } label: {
+                                Label("Move to Trash", systemImage: "trash")
+                            }
                         }
                     }
                 }

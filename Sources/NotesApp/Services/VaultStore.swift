@@ -36,6 +36,13 @@ final class VaultStore {
     var showSidebar: Bool = true {
         didSet { UserDefaults.standard.set(showSidebar, forKey: "notesapp.showSidebar") }
     }
+    var useThreePaneLayout: Bool = false {
+        didSet { UserDefaults.standard.set(useThreePaneLayout, forKey: "notesapp.useThreePaneLayout") }
+    }
+    var selectedFolderPath: String? = nil
+    var noteListSortOrder: NoteListSortOrder = .modifiedNewest {
+        didSet { UserDefaults.standard.set(noteListSortOrder.rawValue, forKey: "notesapp.noteListSortOrder") }
+    }
     var showInspector: Bool = false {
         didSet { UserDefaults.standard.set(showInspector, forKey: "notesapp.showInspector") }
     }
@@ -80,6 +87,46 @@ final class VaultStore {
         allNotes.count - archivedNotes.count
     }
 
+    var isThreePaneVisible: Bool {
+        showSidebar && useThreePaneLayout
+    }
+
+    func toggleThreePaneLayout() {
+        if showSidebar {
+            useThreePaneLayout.toggle()
+        } else {
+            useThreePaneLayout = true
+            showSidebar = true
+        }
+    }
+
+    var notesForMiddlePane: [NoteItem] {
+        let base: [NoteItem]
+        switch sidebarSection {
+        case .notes:
+            let active = allNotes.filter { !$0.isArchived }
+            if let folder = selectedFolderPath, !folder.isEmpty {
+                let prefix = folder + "/"
+                base = active.filter { $0.folderPath == folder || $0.folderPath.hasPrefix(prefix) }
+            } else {
+                base = active
+            }
+        case .recent:
+            base = recentNotes
+        case .archive:
+            base = allNotes.filter(\.isArchived)
+        }
+
+        switch noteListSortOrder {
+        case .modifiedNewest:
+            return base.sorted { $0.modifiedAt > $1.modifiedAt }
+        case .modifiedOldest:
+            return base.sorted { $0.modifiedAt < $1.modifiedAt }
+        case .titleAscending:
+            return base.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
+        }
+    }
+
     init(initialMode: VaultMode? = nil) {
         if let initialMode {
             self.vaultMode = initialMode
@@ -101,6 +148,13 @@ final class VaultStore {
         }
         if defaults.object(forKey: "notesapp.showSidebar") != nil {
             self.showSidebar = defaults.bool(forKey: "notesapp.showSidebar")
+        }
+        if defaults.object(forKey: "notesapp.useThreePaneLayout") != nil {
+            self.useThreePaneLayout = defaults.bool(forKey: "notesapp.useThreePaneLayout")
+        }
+        if let rawSort = defaults.string(forKey: "notesapp.noteListSortOrder"),
+           let sort = NoteListSortOrder(rawValue: rawSort) {
+            self.noteListSortOrder = sort
         }
         if defaults.object(forKey: "notesapp.showInspector") != nil {
             self.showInspector = defaults.bool(forKey: "notesapp.showInspector")
@@ -189,7 +243,8 @@ final class VaultStore {
                     byteSize: Int64(values.fileSize ?? content.utf8.count),
                     wordCount: words,
                     lineCount: lines,
-                    content: content
+                    content: content,
+                    previewSnippet: NoteItem.makePreviewSnippet(content: content, title: title)
                 ))
             }
         }
@@ -204,6 +259,16 @@ final class VaultStore {
         )
 
         buildFolderTree()
+
+        if let folder = selectedFolderPath, !folder.isEmpty {
+            let prefix = folder + "/"
+            let folderStillExists = allNotes.contains { note in
+                !note.isArchived && (note.folderPath == folder || note.folderPath.hasPrefix(prefix))
+            }
+            if !folderStillExists {
+                selectedFolderPath = nil
+            }
+        }
 
         // Preserve selection if still valid, otherwise select first sensible note
         if let currentID = selectedNoteID, let match = allNotes.first(where: { $0.id == currentID }) {
@@ -294,6 +359,13 @@ final class VaultStore {
         externalChangeDetected = false
         editorLoadGeneration += 1
         expandAncestors(of: note)
+        if useThreePaneLayout && sidebarSection == .notes && !note.isArchived,
+           let folder = selectedFolderPath, !folder.isEmpty {
+            let prefix = folder + "/"
+            if note.folderPath != folder && !note.folderPath.hasPrefix(prefix) {
+                selectedFolderPath = note.folderPath.isEmpty ? nil : note.folderPath
+            }
+        }
         if showInspector && inspectorTab == .history {
             refreshSelectedNoteHistory()
         }
@@ -431,7 +503,8 @@ final class VaultStore {
                     byteSize: Int64(text.utf8.count),
                     wordCount: text.split(whereSeparator: \.isWhitespace).count,
                     lineCount: text.isEmpty ? 0 : text.components(separatedBy: .newlines).count,
-                    content: text
+                    content: text,
+                    previewSnippet: NoteItem.makePreviewSnippet(content: text, title: old.title)
                 )
                 allNotes[idx] = updated
                 recentNotes = Array(
@@ -798,6 +871,7 @@ final class VaultStore {
                 try await gitService.createSandboxClone(from: source, to: dest, forceReset: forceReset)
                 vaultMode = .sandboxWritable(dest)
                 selectedNoteID = currentSelection
+                selectedFolderPath = nil
                 reloadVault()
                 startWatchingVault()
                 isSwitchingVault = false
@@ -830,6 +904,7 @@ final class VaultStore {
             }
             self.vaultMode = writable ? .liveWritable(url) : .liveReadOnly(url)
             self.selectedNoteID = nil
+            self.selectedFolderPath = nil
             self.reloadVault()
             self.startWatchingVault()
             self.showToast("Opened \(url.lastPathComponent)\(writable ? "" : " (Read-Only)")")
@@ -858,6 +933,7 @@ final class VaultStore {
             self.vaultMode = targetMode
             if !sameDirectory {
                 self.selectedNoteID = currentSelection
+                self.selectedFolderPath = nil
                 self.reloadVault()
                 self.startWatchingVault()
             }
