@@ -651,6 +651,101 @@ final class VaultStore {
         }
     }
 
+    func deleteSelectedNote() {
+        guard let note = selectedNote else { return }
+        deleteNote(note)
+    }
+
+    func deleteNote(_ note: NoteItem) {
+        if vaultMode.isReadOnly {
+            promptSwitchToSandbox(reason: "Read-only mode: enable editing to delete notes.")
+            return
+        }
+        let vaultRoot = vaultMode.url
+        let isDeletingSelected = (selectedNoteID == note.id)
+
+        let performDelete: @MainActor () -> Void = { [weak self] in
+            guard let self, self.vaultMode.url.standardizedFileURL == vaultRoot.standardizedFileURL else { return }
+            if isDeletingSelected {
+                _ = self.flushPendingSave()
+            }
+
+            let srcURL = vaultRoot.appendingPathComponent(note.relativePath)
+            guard FileManager.default.fileExists(atPath: srcURL.path) else {
+                self.reloadVault()
+                return
+            }
+
+            do {
+                var trashedNSURL: NSURL?
+                try FileManager.default.trashItem(at: srcURL, resultingItemURL: &trashedNSURL)
+                let trashedURL = trashedNSURL as URL?
+                let wasSelected = (self.selectedNoteID == note.id)
+                self.reloadVault()
+                if wasSelected {
+                    if let next = self.recentNotes.first {
+                        self.selectNote(next)
+                    } else {
+                        self.selectedNoteID = nil
+                        self.editorText = ""
+                    }
+                }
+                if let trashedURL {
+                    self.showToast("Moved \"\(note.title)\" to Trash", undoLabel: "Undo") { [weak self] in
+                        self?.restoreDeletedNote(from: trashedURL, toOriginalRelativePath: note.relativePath, inVaultRoot: vaultRoot, title: note.title)
+                    }
+                } else {
+                    self.showToast("Moved \"\(note.title)\" to Trash")
+                }
+            } catch {
+                self.errorBanner = ErrorBanner(
+                    summary: "Delete failed for \"\(note.title)\"",
+                    details: "TRASH \(srcURL.path)\n\(error.localizedDescription)",
+                    retryAction: { [weak self] in self?.deleteNote(note) }
+                )
+            }
+        }
+
+        if isDeletingSelected && editorController.canFlush {
+            editorController.flushSave { _ in
+                performDelete()
+            }
+        } else {
+            performDelete()
+        }
+    }
+
+    private func restoreDeletedNote(from trashedURL: URL, toOriginalRelativePath relativePath: String, inVaultRoot vaultRoot: URL, title: String) {
+        guard !vaultMode.isReadOnly else {
+            promptSwitchToSandbox(reason: "Read-only mode: enable editing to restore notes.")
+            return
+        }
+        guard vaultMode.url.standardizedFileURL == vaultRoot.standardizedFileURL else {
+            showToast("Switch back to \(vaultRoot.lastPathComponent) to undo delete.")
+            return
+        }
+        let dstURL = uniqueURL(for: vaultRoot.appendingPathComponent(relativePath))
+        let restoredRel = dstURL.path.replacingOccurrences(of: vaultRoot.path + "/", with: "")
+        do {
+            try FileManager.default.createDirectory(
+                at: dstURL.deletingLastPathComponent(),
+                withIntermediateDirectories: true
+            )
+            try FileManager.default.moveItem(at: trashedURL, to: dstURL)
+            reloadVault()
+            if let restored = allNotes.first(where: { $0.id == restoredRel }) {
+                selectNote(restored)
+            }
+            showToast("Restored \"\(title)\" from Trash")
+        } catch {
+            errorBanner = ErrorBanner(
+                summary: "Restore from Trash failed for \"\(title)\"",
+                details: "MOVE \(trashedURL.path) -> \(dstURL.path)\n\(error.localizedDescription)",
+                retryAction: nil
+            )
+        }
+    }
+
     private func uniqueURL(for url: URL) -> URL {
         let fm = FileManager.default
         if !fm.fileExists(atPath: url.path) { return url }

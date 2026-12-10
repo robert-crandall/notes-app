@@ -187,6 +187,22 @@ struct ContentView: View {
                 .buttonStyle(.plain)
                 .help(store.selectedNote?.isArchived == true ? "Restore from _archive/ (⌘⇧A)" : "Move to _archive/ (⌘⇧A)")
 
+                // Delete / Move to Trash button (⌘⌫)
+                Button {
+                    store.deleteSelectedNote()
+                } label: {
+                    Image(systemName: "trash")
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(palette.inkSecondary)
+                        .frame(width: 30, height: 30)
+                        .background(
+                            RoundedRectangle(cornerRadius: Radius.control)
+                                .strokeBorder(palette.hairline, lineWidth: 1)
+                        )
+                }
+                .buttonStyle(.plain)
+                .help("Move to Trash (⌘⌫)")
+
                 // Right Inspector toggle (⌥⌘0)
                 Button {
                     store.showInspector.toggle()
