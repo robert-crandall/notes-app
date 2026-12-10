@@ -7,17 +7,21 @@ final class NotesAppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let store else { return .terminateNow }
+        guard store.editorController.canFlush else {
+            return store.flushPendingSave() ? .terminateNow : .terminateCancel
+        }
         var didReply = false
-        let finish: @MainActor () -> Void = {
+        store.editorController.flushSave {
             guard !didReply else { return }
             didReply = true
-            store.flushPendingSave()
-            sender.reply(toApplicationShouldTerminate: true)
+            let saved = store.flushPendingSave()
+            sender.reply(toApplicationShouldTerminate: saved)
         }
-        store.editorController.flushSave(completion: finish)
         Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(500))
-            finish()
+            try? await Task.sleep(for: .seconds(2))
+            guard !didReply else { return }
+            didReply = true
+            sender.reply(toApplicationShouldTerminate: false)
         }
         return .terminateLater
     }

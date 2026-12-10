@@ -48,13 +48,13 @@ echo "==> Staging new bundle next to $DEST_APP..."
 mkdir -p "$DEST_DIR"
 cp -R "$APP_BUNDLE" "$STAGING_APP"
 
-PROCESS_PATTERN="$(printf '%s' "$DEST_APP/Contents/MacOS/NotesApp" | sed 's/[][\.^$*+?{}()|]/\\&/g')"
+PROCESS_PATTERN="^$(printf '%s' "$DEST_APP/Contents/MacOS/NotesApp" | sed 's/[][\.^$*+?{}()|]/\\&/g')( |\$)"
 
 WAS_RUNNING=0
 if pgrep -f "$PROCESS_PATTERN" >/dev/null 2>&1; then
   WAS_RUNNING=1
   echo "==> Quitting running Notes.app..."
-  osascript -e "tell application id \"$BUNDLE_ID\" to quit" >/dev/null 2>&1 || true
+  osascript -e 'ignoring application responses' -e "tell application id \"$BUNDLE_ID\" to quit" -e 'end ignoring' >/dev/null 2>&1 || true
   for _ in 1 2 3 4 5 6 7 8 9 10; do
     if ! pgrep -f "$PROCESS_PATTERN" >/dev/null 2>&1; then
       break
@@ -62,12 +62,8 @@ if pgrep -f "$PROCESS_PATTERN" >/dev/null 2>&1; then
     sleep 0.5
   done
   if pgrep -f "$PROCESS_PATTERN" >/dev/null 2>&1; then
-    pkill -TERM -f "$PROCESS_PATTERN" >/dev/null 2>&1 || true
-    sleep 1
-    if pgrep -f "$PROCESS_PATTERN" >/dev/null 2>&1; then
-      echo "Notes.app is still running; quit it manually and re-run the install." >&2
-      exit 1
-    fi
+    echo "Notes.app is still running; quit it manually and re-run the install." >&2
+    exit 1
   fi
 fi
 
