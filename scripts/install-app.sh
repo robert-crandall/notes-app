@@ -2,8 +2,8 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-APP_BUNDLE="$ROOT_DIR/build/Notes.app"
-DEST_APP="${INSTALL_DEST:-/Applications/Notes.app}"
+APP_BUNDLE="$ROOT_DIR/build/Slate.app"
+DEST_APP="${INSTALL_DEST:-/Applications/Slate.app}"
 case "$DEST_APP" in
   /*.app)
     if [ "$DEST_APP" = "/.app" ]; then
@@ -12,12 +12,12 @@ case "$DEST_APP" in
     fi
     ;;
   *)
-    echo "INSTALL_DEST must be an absolute path ending in .app (e.g. /Applications/Notes.app), got: $DEST_APP" >&2
+    echo "INSTALL_DEST must be an absolute path ending in .app (e.g. /Applications/Slate.app), got: $DEST_APP" >&2
     exit 2
     ;;
 esac
 DEST_DIR="$(dirname "$DEST_APP")"
-STAGING_APP="$DEST_DIR/.Notes.app.staging.$$"
+STAGING_APP="$DEST_DIR/.Slate.app.staging.$$"
 
 RELAUNCH=0
 for arg in "$@"; do
@@ -55,7 +55,7 @@ if pgrep -f "$PROCESS_PATTERN" >/dev/null 2>&1; then
     sleep 0.5
   done
   if pgrep -f "$PROCESS_PATTERN" >/dev/null 2>&1; then
-    echo "Notes.app is still running; quit it manually and re-run the install." >&2
+    echo "Slate.app is still running; quit it manually and re-run the install." >&2
     exit 1
   fi
 fi

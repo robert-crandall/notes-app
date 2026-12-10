@@ -67,7 +67,7 @@ struct NotesAppMain: App {
     }
 
     var body: some Scene {
-        WindowGroup("Notes") {
+        WindowGroup("Slate") {
             ContentView(store: store)
                 .frame(minWidth: store.isThreePaneVisible ? 1108 : 960, minHeight: 640)
                 .onAppear {

@@ -4,7 +4,7 @@
 
 - `Sources/NotesApp/`: Native macOS SwiftUI + AppKit shell (`swift build`, Swift 6, macOS 14+).
 - `editor/`: TipTap 3 + vendored MIT `@lydie/markdown` WYSIWYG editor bundled locally into `Sources/NotesApp/Resources/EditorBundle/` via Vite (`bun run typecheck && bun run build`).
-- `scripts/`: App icon generation (`generate-icon.swift`), `.app` bundle assembly (`build-app.sh`), and local `/Applications/Notes.app` refresh (`install-app.sh`).
+- `scripts/`: App icon generation (`generate-icon.swift`), `.app` bundle assembly (`build-app.sh`), and local `/Applications/Slate.app` refresh (`install-app.sh`).
 
 ## Editing & Markdown Rules
 
@@ -15,4 +15,4 @@
 ## Validation & Auto-Install
 
 - Run `make test` to verify editor round-trip tests (`bun test ./src`) and the Swift build.
-- **Auto-install on every merged release:** Whenever you merge a PR into `main` on macOS, run `make install` from the updated `main` checkout so `/Applications/Notes.app` is refreshed automatically (it builds and stages the release bundle, gracefully quits a running `Notes.app` after flushing pending saves, swaps `/Applications/Notes.app`, and relaunches if it was running).
+- **Auto-install on every merged release:** Whenever you merge a PR into `main` on macOS, run `make install` from the updated `main` checkout so `/Applications/Slate.app` is refreshed automatically (it builds and stages the release bundle, gracefully quits a running `Slate.app` after flushing pending saves, swaps `/Applications/Slate.app`, and relaunches if it was running).
