@@ -1,5 +1,5 @@
 {
-  "name": "notes-app-editor",
+  "name": "slate-editor",
   "private": true,
   "type": "module",
   "scripts": {
