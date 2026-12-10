@@ -77,6 +77,7 @@ final class VaultStore {
     private var saveTask: Task<Void, Never>?
     private var toastDismissTask: Task<Void, Never>?
     private var historyTask: Task<Void, Never>?
+    private var activeEditorToggleToken: UUID?
 
     var selectedNote: NoteItem? {
         guard let id = selectedNoteID else { return nil }
@@ -408,12 +409,33 @@ final class VaultStore {
     }
 
     func toggleEditorSurfaceMode() {
+        guard activeEditorToggleToken == nil else { return }
         if editorSurfaceMode == .wysiwyg {
-            editorController.flushSave()
-        }
-        flushPendingSave()
-        editorSurfaceMode = (editorSurfaceMode == .wysiwyg) ? .source : .wysiwyg
-        if editorSurfaceMode == .wysiwyg {
+            let token = UUID()
+            activeEditorToggleToken = token
+            editorController.setReadOnly(true)
+            let timeoutTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(2))
+                guard !Task.isCancelled, let self, self.activeEditorToggleToken == token else { return }
+                self.activeEditorToggleToken = nil
+                self.editorController.setReadOnly(false)
+                self.showToast("Timed out saving editor changes; try switching to Markdown again.")
+            }
+            editorController.flushSave { [weak self] flushed in
+                timeoutTask.cancel()
+                guard let self, self.activeEditorToggleToken == token else { return }
+                self.activeEditorToggleToken = nil
+                guard flushed else {
+                    self.editorController.setReadOnly(false)
+                    self.showToast("Could not flush unsaved edits before switching to Markdown.")
+                    return
+                }
+                self.flushPendingSave()
+                self.editorSurfaceMode = .source
+            }
+        } else {
+            flushPendingSave()
+            editorSurfaceMode = .wysiwyg
             editorLoadGeneration += 1
         }
     }
