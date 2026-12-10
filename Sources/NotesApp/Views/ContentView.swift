@@ -134,24 +134,27 @@ struct ContentView: View {
             .buttonStyle(.plain)
             .help("Toggle Sidebar (⌘0)")
 
-            // Optional 3-Pane View toggle (⌥⌘3)
+            // Optional 3-Pane View toggle (⌃⌘3)
             Button {
-                store.useThreePaneLayout.toggle()
-                if store.useThreePaneLayout && !store.showSidebar {
+                if store.showSidebar {
+                    store.useThreePaneLayout.toggle()
+                } else {
+                    store.useThreePaneLayout = true
                     store.showSidebar = true
                 }
             } label: {
+                let isThreePaneVisible = store.showSidebar && store.useThreePaneLayout
                 Image(systemName: "rectangle.split.3x1")
                     .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(store.useThreePaneLayout ? palette.accent : palette.inkMuted)
+                    .foregroundStyle(isThreePaneVisible ? palette.accent : palette.inkMuted)
                     .frame(width: 30, height: 30)
                     .background(
                         RoundedRectangle(cornerRadius: Radius.control)
-                            .fill(store.useThreePaneLayout ? palette.accentSoft : Color.clear)
+                            .fill(isThreePaneVisible ? palette.accentSoft : Color.clear)
                     )
             }
             .buttonStyle(.plain)
-            .help("Toggle 3-Pane View (⌥⌘3)")
+            .help("Toggle 3-Pane View (⌃⌘3)")
 
             // Breadcrumbs
             if let note = store.selectedNote {

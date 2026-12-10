@@ -147,13 +147,15 @@ struct NotesAppMain: App {
                 }
                 .keyboardShortcut("0", modifiers: .command)
 
-                Button(store.useThreePaneLayout ? "Switch to 2-Pane View" : "Switch to 3-Pane View") {
-                    store.useThreePaneLayout.toggle()
-                    if store.useThreePaneLayout && !store.showSidebar {
+                Button((store.showSidebar && store.useThreePaneLayout) ? "Switch to 2-Pane View" : "Switch to 3-Pane View") {
+                    if store.showSidebar {
+                        store.useThreePaneLayout.toggle()
+                    } else {
+                        store.useThreePaneLayout = true
                         store.showSidebar = true
                     }
                 }
-                .keyboardShortcut("3", modifiers: [.command, .option])
+                .keyboardShortcut("3", modifiers: [.command, .control])
 
                 Button("Toggle Inspector") {
                     store.showInspector.toggle()

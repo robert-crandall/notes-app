@@ -101,7 +101,7 @@ final class VaultStore {
         case .recent:
             base = recentNotes
         case .archive:
-            base = archivedNotes
+            base = allNotes.filter(\.isArchived)
         }
 
         switch noteListSortOrder {
@@ -839,6 +839,7 @@ final class VaultStore {
                 try await gitService.createSandboxClone(from: source, to: dest, forceReset: forceReset)
                 vaultMode = .sandboxWritable(dest)
                 selectedNoteID = currentSelection
+                selectedFolderPath = nil
                 reloadVault()
                 startWatchingVault()
                 isSwitchingVault = false
@@ -900,6 +901,7 @@ final class VaultStore {
             self.vaultMode = targetMode
             if !sameDirectory {
                 self.selectedNoteID = currentSelection
+                self.selectedFolderPath = nil
                 self.reloadVault()
                 self.startWatchingVault()
             }

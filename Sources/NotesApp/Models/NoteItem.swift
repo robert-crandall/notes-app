@@ -32,10 +32,27 @@ struct NoteItem: Identifiable, Hashable, Sendable {
     /// Concise 2-line plain-text preview for the 3-pane note list.
     var previewSnippet: String {
         var lines: [String] = []
+        let splitLines = content.split(maxSplits: 48, omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+        var index = splitLines.startIndex
+
+        // Skip leading YAML frontmatter block (`---` ... `---` or `...`)
+        if index < splitLines.endIndex &&
+            splitLines[index].trimmingCharacters(in: .whitespacesAndNewlines) == "---" {
+            index = splitLines.index(after: index)
+            while index < splitLines.endIndex {
+                let marker = splitLines[index].trimmingCharacters(in: .whitespacesAndNewlines)
+                index = splitLines.index(after: index)
+                if marker == "---" || marker == "..." {
+                    break
+                }
+            }
+        }
+
         var scanned = 0
-        for rawLine in content.split(separator: "\n", omittingEmptySubsequences: false) {
+        while index < splitLines.endIndex && scanned < 24 && lines.count < 2 {
+            let rawLine = splitLines[index]
+            index = splitLines.index(after: index)
             scanned += 1
-            if scanned > 24 || lines.count >= 2 { break }
             let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
             if trimmed.isEmpty { continue }
             if trimmed == "---" || trimmed == "***" { continue }

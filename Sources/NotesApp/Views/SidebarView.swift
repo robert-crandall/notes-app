@@ -526,26 +526,19 @@ private struct FolderTreeRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 6) {
-                if store.useThreePaneLayout {
-                    if folder.subfolders.isEmpty {
-                        Color.clear.frame(width: 14, height: 14)
-                    } else {
-                        Button {
-                            toggleExpanded()
-                        } label: {
-                            Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
-                                .font(.system(size: 10.5, weight: .semibold))
-                                .foregroundStyle(palette.inkMuted)
-                                .frame(width: 14, height: 24)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                    }
+                if store.useThreePaneLayout && folder.subfolders.isEmpty {
+                    Color.clear.frame(width: 14, height: 14)
                 } else {
-                    Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(palette.inkMuted)
-                        .frame(width: 14)
+                    Button {
+                        toggleExpanded()
+                    } label: {
+                        Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(palette.inkMuted)
+                            .frame(width: 14, height: 24)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
                 }
 
                 Button {

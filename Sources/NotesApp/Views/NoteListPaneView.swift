@@ -47,26 +47,34 @@ struct NoteListPaneView: View {
         let notes: [NoteItem]
     }
 
-    private var groupedByMonth: [DateGroup] {
+    private static let monthFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.setLocalizedDateFormatFromTemplate("MMMM")
+        return f
+    }()
+
+    private static let monthYearFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.setLocalizedDateFormatFromTemplate("MMMM yyyy")
+        return f
+    }()
+
+    private func groupedByMonth(from notes: [NoteItem]) -> [DateGroup] {
         let calendar = Calendar.current
         let currentYear = calendar.component(.year, from: Date())
-        let monthFormatter = DateFormatter()
-        monthFormatter.dateFormat = "MMMM"
-        let monthYearFormatter = DateFormatter()
-        monthYearFormatter.dateFormat = "MMMM yyyy"
 
         var order: [String] = []
         var buckets: [String: (title: String, notes: [NoteItem])] = [:]
 
-        for note in filteredNotes {
+        for note in notes {
             let comps = calendar.dateComponents([.year, .month], from: note.modifiedAt)
             let year = comps.year ?? currentYear
             let month = comps.month ?? 1
             let key = String(format: "%04d-%02d", year, month)
             if buckets[key] == nil {
                 let title = (year == currentYear)
-                    ? monthFormatter.string(from: note.modifiedAt)
-                    : monthYearFormatter.string(from: note.modifiedAt)
+                    ? Self.monthFormatter.string(from: note.modifiedAt)
+                    : Self.monthYearFormatter.string(from: note.modifiedAt)
                 order.append(key)
                 buckets[key] = (title: title, notes: [])
             }
@@ -79,13 +87,17 @@ struct NoteListPaneView: View {
         }
     }
 
-    private var showFolderSubtitle: Bool {
-        store.sidebarSection != .notes || store.selectedFolderPath == nil
+    private func shouldShowFolderSubtitle(for note: NoteItem) -> Bool {
+        if store.sidebarSection != .notes { return true }
+        guard let selectedFolder = store.selectedFolderPath else { return true }
+        return note.folderPath != selectedFolder
     }
 
     var body: some View {
+        let notes = filteredNotes
+
         VStack(spacing: 0) {
-            paneHeader
+            paneHeader(count: notes.count)
             Rectangle().fill(palette.hairline).frame(height: 1)
 
             if showFilterField {
@@ -95,18 +107,18 @@ struct NoteListPaneView: View {
 
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 2) {
-                    if filteredNotes.isEmpty {
+                    if notes.isEmpty {
                         Text(filterText.isEmpty ? "No notes in this view." : "No matching notes.")
                             .font(.system(size: 13))
                             .foregroundStyle(palette.inkMuted)
                             .padding(.horizontal, 14)
                             .padding(.vertical, 16)
                     } else if store.noteListSortOrder == .titleAscending {
-                        ForEach(filteredNotes) { note in
+                        ForEach(notes) { note in
                             noteCard(note)
                         }
                     } else {
-                        ForEach(groupedByMonth) { group in
+                        ForEach(groupedByMonth(from: notes)) { group in
                             Text(group.title)
                                 .font(.system(size: 11.5, weight: .semibold))
                                 .foregroundStyle(palette.inkMuted)
@@ -127,14 +139,14 @@ struct NoteListPaneView: View {
         .background(palette.surface)
     }
 
-    private var paneHeader: some View {
+    private func paneHeader(count: Int) -> some View {
         HStack(spacing: 6) {
             Text(paneTitle)
                 .font(.system(size: 13.5, weight: .semibold))
                 .foregroundStyle(palette.inkPrimary)
                 .lineLimit(1)
 
-            Text("\(filteredNotes.count)")
+            Text("\(count)")
                 .font(.system(size: 11, design: .monospaced))
                 .foregroundStyle(palette.inkMuted)
 
@@ -290,7 +302,7 @@ struct NoteListPaneView: View {
                         .font(.system(size: 11))
                         .foregroundStyle(palette.inkMuted)
 
-                    if showFolderSubtitle {
+                    if shouldShowFolderSubtitle(for: note) {
                         Text("·")
                             .font(.system(size: 11))
                             .foregroundStyle(palette.inkMuted)
