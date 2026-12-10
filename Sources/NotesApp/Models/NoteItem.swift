@@ -146,13 +146,13 @@ enum SidebarSection: String, CaseIterable, Identifiable {
 }
 
 enum VaultMode: Equatable {
+    case liveWritable(URL)
     case liveReadOnly(URL)
     case sandboxWritable(URL)
-    case customWritable(URL)
 
     var url: URL {
         switch self {
-        case .liveReadOnly(let url), .sandboxWritable(let url), .customWritable(let url):
+        case .liveWritable(let url), .liveReadOnly(let url), .sandboxWritable(let url):
             return url
         }
     }
@@ -162,11 +162,21 @@ enum VaultMode: Equatable {
         return false
     }
 
+    var isLiveWritable: Bool {
+        if case .liveWritable = self { return true }
+        return false
+    }
+
+    var isSandbox: Bool {
+        if case .sandboxWritable = self { return true }
+        return false
+    }
+
     var badgeTitle: String {
         switch self {
-        case .liveReadOnly: return "Live · Read-Only"
-        case .sandboxWritable: return "Sandbox · Writable"
-        case .customWritable: return "Live · Writable"
+        case .liveWritable(let url): return url.lastPathComponent
+        case .liveReadOnly(let url): return "\(url.lastPathComponent) · Read-Only"
+        case .sandboxWritable: return "Sandbox"
         }
     }
 }

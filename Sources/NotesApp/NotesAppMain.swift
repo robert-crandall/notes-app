@@ -89,7 +89,7 @@ struct NotesAppMain: App {
                 .keyboardShortcut("k", modifiers: .command)
 
                 Button("Open Vault Folder…") {
-                    store.openVaultFolderPanel(writable: false)
+                    store.openVaultFolderPanel(writable: true)
                 }
                 .keyboardShortcut("o", modifiers: .command)
 
@@ -204,20 +204,18 @@ struct NotesAppMain: App {
 
     private static func parseCommandLineArgs() -> VaultMode {
         let args = CommandLine.arguments
+        let readOnly = args.contains("--read-only")
         if args.contains("--sandbox") {
             let dest = VaultStore.defaultSandboxURL
             if FileManager.default.fileExists(atPath: dest.path) {
                 return .sandboxWritable(dest)
             }
-            return .liveReadOnly(VaultStore.defaultLiveVaultURL)
+            return readOnly ? .liveReadOnly(VaultStore.defaultLiveVaultURL) : .liveWritable(VaultStore.defaultLiveVaultURL)
         }
         if let vaultIdx = args.firstIndex(of: "--vault"), args.indices.contains(vaultIdx + 1) {
             let url = URL(fileURLWithPath: args[vaultIdx + 1])
-            if args.contains("--writable") {
-                return .customWritable(url)
-            }
-            return .liveReadOnly(url)
+            return readOnly ? .liveReadOnly(url) : .liveWritable(url)
         }
-        return .liveReadOnly(VaultStore.defaultLiveVaultURL)
+        return readOnly ? .liveReadOnly(VaultStore.defaultLiveVaultURL) : .liveWritable(VaultStore.defaultLiveVaultURL)
     }
 }

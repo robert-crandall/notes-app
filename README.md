@@ -14,7 +14,7 @@ A fast, native macOS SwiftUI + AppKit Markdown notes app for a Git-backed plain-
 # Install editor JS dependencies (once)
 cd editor && bun install && cd ..
 
-# Build editor bundle + Swift app and launch in read-only mode
+# Build editor bundle + Swift app and launch in edit mode (pass --read-only to lock)
 make run
 
 # Launch against a writable sandbox clone in /tmp
