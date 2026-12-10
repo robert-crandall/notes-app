@@ -1,0 +1,502 @@
+import Foundation
+
+enum FolderMoveError: LocalizedError, Equatable {
+    case invalidPath(String)
+    case unsafeSymlinkAncestor(String)
+    case overlappingPaths
+    case sourceNotDirectory(String)
+    case conflictingAttachment(String)
+    case typeConflict(String)
+    case undoConflict(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .invalidPath(let path):
+            return "Invalid folder path: \(path)"
+        case .unsafeSymlinkAncestor(let path):
+            return "Refusing to traverse symlinked directory: \(path)"
+        case .overlappingPaths:
+            return "Source and destination folders overlap."
+        case .sourceNotDirectory(let path):
+            return "Folder does not exist on disk: \(path)"
+        case .conflictingAttachment(let path):
+            return "Destination already contains attachment \"\(path)\". Move or rename it before archiving/restoring."
+        case .typeConflict(let path):
+            return "Destination has a file/folder type conflict at \"\(path)\"."
+        case .undoConflict(let path):
+            return "Could not undo cleanly because \"\(path)\" now exists at the original location."
+        }
+    }
+}
+
+struct FolderMoveLedger: Sendable, Equatable {
+    struct Entry: Sendable, Equatable {
+        let from: URL
+        let to: URL
+    }
+
+    var movedEntries: [Entry] = []
+    var createdDirectories: [URL] = []
+    var removedSourceDirectories: [URL] = []
+}
+
+struct FolderReverseResult: Sendable, Equatable {
+    let restoredCount: Int
+    let skippedMissingCount: Int
+    let renamedConflictCount: Int
+}
+
+enum FolderMover {
+    static let ignoredTopLevel: Set<String> = [".git", ".obsidian", ".obsidian.mobile", ".DS_Store"]
+
+    /// Validates a vault-relative folder path (e.g. "Projects/Alpha" or "_archive/Projects/Alpha").
+    /// Rejects vault root, `_archive` root, ignored system folders, path traversal, and symlinked ancestors.
+    static func validateFolderPath(
+        _ relativePath: String,
+        in vaultRoot: URL,
+        expectingArchived: Bool? = nil
+    ) throws -> URL {
+        guard !relativePath.isEmpty,
+              !relativePath.hasPrefix("/"),
+              !relativePath.hasSuffix("/") else {
+            throw FolderMoveError.invalidPath(relativePath)
+        }
+
+        let components = relativePath.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        guard !components.isEmpty,
+              components.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }) else {
+            throw FolderMoveError.invalidPath(relativePath)
+        }
+
+        let first = components[0]
+        if ignoredTopLevel.contains(first) {
+            throw FolderMoveError.invalidPath(relativePath)
+        }
+        if relativePath == "_archive" {
+            throw FolderMoveError.invalidPath(relativePath)
+        }
+        if let expectingArchived {
+            if expectingArchived {
+                guard first == "_archive", components.count >= 2 else {
+                    throw FolderMoveError.invalidPath(relativePath)
+                }
+            } else {
+                guard first != "_archive" else {
+                    throw FolderMoveError.invalidPath(relativePath)
+                }
+            }
+        }
+
+        return try validateRelativeComponents(components, inside: vaultRoot, allowSymlinkLeaf: false)
+    }
+
+    /// Validates that an arbitrary URL stays within `vaultRoot` and traverses no symlinked existing directories.
+    static func validateExistingAncestors(
+        of targetURL: URL,
+        inside vaultRoot: URL,
+        allowSymlinkLeaf: Bool = false
+    ) throws -> URL {
+        let canonicalVault = canonicalVaultRoot(vaultRoot)
+        let candidate = canonicalizedCandidate(targetURL, vaultRoot: vaultRoot, canonicalVault: canonicalVault)
+        let prefix = canonicalVault.path.hasSuffix("/") ? canonicalVault.path : canonicalVault.path + "/"
+        guard candidate.path.hasPrefix(prefix) else {
+            throw FolderMoveError.invalidPath(targetURL.path)
+        }
+        let rel = String(candidate.path.dropFirst(prefix.count))
+        let components = rel.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        guard !components.isEmpty,
+              components.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }) else {
+            throw FolderMoveError.invalidPath(targetURL.path)
+        }
+        return try validateRelativeComponents(components, inside: canonicalVault, allowSymlinkLeaf: allowSymlinkLeaf)
+    }
+
+    /// Returns a non-colliding URL using `lstat` (so broken symlinks are not overwritten).
+    /// Directories append `" 2"` directly to the folder name (preserving dotted names like `"v1.2"` -> `"v1.2 2"`).
+    /// Extensionless files omit the trailing dot (`"README"` -> `"README 2"`).
+    static func uniqueURL(for url: URL, isDirectory: Bool) -> URL {
+        if !itemExists(at: url) { return url }
+        let dir = url.deletingLastPathComponent()
+        var counter = 2
+        if isDirectory {
+            let base = url.lastPathComponent
+            while true {
+                let candidate = dir.appendingPathComponent("\(base) \(counter)")
+                if !itemExists(at: candidate) { return candidate }
+                counter += 1
+            }
+        } else {
+            let ext = url.pathExtension
+            let base = ext.isEmpty ? url.lastPathComponent : url.deletingPathExtension().lastPathComponent
+            while true {
+                let name = ext.isEmpty ? "\(base) \(counter)" : "\(base) \(counter).\(ext)"
+                let candidate = dir.appendingPathComponent(name)
+                if !itemExists(at: candidate) { return candidate }
+                counter += 1
+            }
+        }
+    }
+
+    /// Moves a directory from `src` to `dst` inside `vaultRoot`.
+    /// Uses a single atomic `moveItem` when `dst` does not exist; otherwise merges directory contents
+    /// safely without overwriting files, rolling back completely if any step fails.
+    static func mergeMove(
+        from rawSrc: URL,
+        to rawDst: URL,
+        inside vaultRoot: URL
+    ) throws -> FolderMoveLedger {
+        let canonicalVault = canonicalVaultRoot(vaultRoot)
+        let src = try validateExistingAncestors(of: rawSrc, inside: canonicalVault, allowSymlinkLeaf: false)
+        let dst = try validateExistingAncestors(of: rawDst, inside: canonicalVault, allowSymlinkLeaf: false)
+
+        guard isRealDirectory(at: src) else {
+            throw FolderMoveError.sourceNotDirectory(relativeDisplayPath(of: src, vaultRoot: canonicalVault))
+        }
+        if pathsOverlap(src, dst) {
+            throw FolderMoveError.overlappingPaths
+        }
+
+        return try performDirectoryMove(from: src, to: dst, canonicalVault: canonicalVault)
+    }
+
+    /// Restores a directory from an external location (such as macOS Trash) back into `vaultRoot`.
+    /// Validates destination ancestors stay inside `vaultRoot`, never overwrites files, and rolls back on failure.
+    static func restoreDirectory(
+        from externalSrc: URL,
+        to rawDst: URL,
+        inside vaultRoot: URL
+    ) throws -> FolderMoveLedger {
+        let canonicalVault = canonicalVaultRoot(vaultRoot)
+        let src = externalSrc.standardizedFileURL
+        let dst = try validateExistingAncestors(of: rawDst, inside: canonicalVault, allowSymlinkLeaf: false)
+
+        guard isRealDirectory(at: src) else {
+            throw FolderMoveError.sourceNotDirectory(src.lastPathComponent)
+        }
+        if pathsOverlap(src, dst) {
+            throw FolderMoveError.overlappingPaths
+        }
+
+        return try performDirectoryMove(from: src, to: dst, canonicalVault: canonicalVault)
+    }
+
+    private static func performDirectoryMove(
+        from src: URL,
+        to dst: URL,
+        canonicalVault: URL
+    ) throws -> FolderMoveLedger {
+        let fm = FileManager.default
+        var ledger = FolderMoveLedger()
+
+        if !itemExists(at: dst) {
+            do {
+                try createMissingParents(of: dst, inside: canonicalVault, ledger: &ledger)
+                try fm.moveItem(at: src, to: dst)
+                ledger.movedEntries.append(.init(from: src, to: dst))
+                return ledger
+            } catch {
+                rollback(ledger)
+                throw error
+            }
+        }
+
+        guard isRealDirectory(at: dst) else {
+            throw FolderMoveError.typeConflict(relativeDisplayPath(of: dst, vaultRoot: canonicalVault))
+        }
+
+        try preflightMerge(from: src, to: dst, vaultRoot: canonicalVault)
+
+        do {
+            try executeMerge(from: src, to: dst, vaultRoot: canonicalVault, ledger: &ledger)
+            return ledger
+        } catch {
+            rollback(ledger)
+            throw error
+        }
+    }
+
+    /// Reverses a previous `mergeMove` ledger in reverse order without overwriting newly created files.
+    static func reverse(
+        _ ledger: FolderMoveLedger,
+        inside vaultRoot: URL
+    ) throws -> FolderReverseResult {
+        let canonicalVault = canonicalVaultRoot(vaultRoot)
+        let fm = FileManager.default
+
+        // Validate destination ancestors before mutating anything.
+        for dir in ledger.removedSourceDirectories {
+            _ = try validateExistingAncestors(of: dir, inside: canonicalVault, allowSymlinkLeaf: false)
+        }
+        for entry in ledger.movedEntries {
+            _ = try validateExistingAncestors(of: entry.from, inside: canonicalVault, allowSymlinkLeaf: true)
+            _ = try validateExistingAncestors(of: entry.to, inside: canonicalVault, allowSymlinkLeaf: true)
+        }
+
+        // Pre-flight non-overwritable collisions so partial reverse is avoided where detectable.
+        for entry in ledger.movedEntries where itemExists(at: entry.to) && itemExists(at: entry.from) {
+            let toIsDir = isRealDirectory(at: entry.to)
+            let fromIsDir = isRealDirectory(at: entry.from)
+            if toIsDir && fromIsDir {
+                try preflightMerge(from: entry.to, to: entry.from, vaultRoot: canonicalVault)
+            } else if !toIsDir && !fromIsDir && entry.to.pathExtension.lowercased() == "md" {
+                continue
+            } else {
+                throw FolderMoveError.undoConflict(relativeDisplayPath(of: entry.from, vaultRoot: canonicalVault))
+            }
+        }
+
+        // 1. Recreate source directories removed during merge (shallowest first).
+        for dir in ledger.removedSourceDirectories.reversed() where !itemExists(at: dir) {
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+
+        var restoredCount = 0
+        var skippedMissingCount = 0
+        var renamedConflictCount = 0
+
+        // 2. Replay moved entries in reverse order.
+        for entry in ledger.movedEntries.reversed() {
+            guard itemExists(at: entry.to) else {
+                skippedMissingCount += 1
+                continue
+            }
+            let parent = entry.from.deletingLastPathComponent()
+            if !itemExists(at: parent) {
+                try fm.createDirectory(at: parent, withIntermediateDirectories: true)
+            }
+
+            if !itemExists(at: entry.from) {
+                try fm.moveItem(at: entry.to, to: entry.from)
+                restoredCount += 1
+            } else if isRealDirectory(at: entry.to) && isRealDirectory(at: entry.from) {
+                _ = try mergeMove(from: entry.to, to: entry.from, inside: canonicalVault)
+                restoredCount += 1
+            } else if !isRealDirectory(at: entry.to) && !isRealDirectory(at: entry.from) &&
+                        entry.to.pathExtension.lowercased() == "md" {
+                let safeDest = uniqueURL(for: entry.from, isDirectory: false)
+                try fm.moveItem(at: entry.to, to: safeDest)
+                restoredCount += 1
+                renamedConflictCount += 1
+            } else {
+                throw FolderMoveError.undoConflict(relativeDisplayPath(of: entry.from, vaultRoot: canonicalVault))
+            }
+        }
+
+        // 3. Remove directories created by the forward move if now empty (deepest first).
+        removeEmptyDirectories(ledger.createdDirectories.reversed())
+
+        return FolderReverseResult(
+            restoredCount: restoredCount,
+            skippedMissingCount: skippedMissingCount,
+            renamedConflictCount: renamedConflictCount
+        )
+    }
+
+    // MARK: - Internal Helpers
+
+    static func itemExists(at url: URL) -> Bool {
+        (try? FileManager.default.attributesOfItem(atPath: url.path)) != nil
+    }
+
+    static func isSymbolicLink(at url: URL) -> Bool {
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+              let type = attrs[.type] as? FileAttributeType else {
+            return false
+        }
+        return type == .typeSymbolicLink
+    }
+
+    static func isRealDirectory(at url: URL) -> Bool {
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+              let type = attrs[.type] as? FileAttributeType else {
+            return false
+        }
+        return type == .typeDirectory
+    }
+
+    private static func canonicalVaultRoot(_ vaultRoot: URL) -> URL {
+        vaultRoot.standardizedFileURL.resolvingSymlinksInPath()
+    }
+
+    private static func canonicalizedCandidate(_ url: URL, vaultRoot: URL, canonicalVault: URL) -> URL {
+        let stdURL = url.standardizedFileURL
+        let stdVault = vaultRoot.standardizedFileURL
+        let stdVaultPrefix = stdVault.path.hasSuffix("/") ? stdVault.path : stdVault.path + "/"
+        if stdURL.path.hasPrefix(stdVaultPrefix) {
+            let rel = String(stdURL.path.dropFirst(stdVaultPrefix.count))
+            return canonicalVault.appendingPathComponent(rel)
+        }
+        return stdURL
+    }
+
+    private static func validateRelativeComponents(
+        _ components: [String],
+        inside vaultRoot: URL,
+        allowSymlinkLeaf: Bool
+    ) throws -> URL {
+        let canonicalVault = canonicalVaultRoot(vaultRoot)
+        let vaultPrefix = canonicalVault.path.hasSuffix("/") ? canonicalVault.path : canonicalVault.path + "/"
+        var current = canonicalVault
+
+        for (index, part) in components.enumerated() {
+            current = current.appendingPathComponent(part)
+            let isLeaf = index == components.count - 1
+            if itemExists(at: current) {
+                if isSymbolicLink(at: current) {
+                    if !isLeaf || !allowSymlinkLeaf {
+                        throw FolderMoveError.unsafeSymlinkAncestor(
+                            relativeDisplayPath(of: current, vaultRoot: canonicalVault)
+                        )
+                    }
+                    // Symlink leaf is allowed (e.g. moved as a symlink during reverse); do not resolve it.
+                    continue
+                }
+                let resolved = current.resolvingSymlinksInPath()
+                guard resolved.path.hasPrefix(vaultPrefix) else {
+                    throw FolderMoveError.unsafeSymlinkAncestor(
+                        relativeDisplayPath(of: current, vaultRoot: canonicalVault)
+                    )
+                }
+            }
+        }
+        return current
+    }
+
+    private static func pathsOverlap(_ a: URL, _ b: URL) -> Bool {
+        let pa = a.standardizedFileURL.path
+        let pb = b.standardizedFileURL.path
+        if pa == pb { return true }
+        return pa.hasPrefix(pb + "/") || pb.hasPrefix(pa + "/")
+    }
+
+    private static func relativeDisplayPath(of url: URL, vaultRoot: URL) -> String {
+        let prefix = vaultRoot.path.hasSuffix("/") ? vaultRoot.path : vaultRoot.path + "/"
+        if url.path.hasPrefix(prefix) {
+            return String(url.path.dropFirst(prefix.count))
+        }
+        return url.lastPathComponent
+    }
+
+    private static func createMissingParents(
+        of target: URL,
+        inside canonicalVault: URL,
+        ledger: inout FolderMoveLedger
+    ) throws {
+        let fm = FileManager.default
+        let parent = target.deletingLastPathComponent()
+        guard parent.path != canonicalVault.path else { return }
+
+        var missing: [URL] = []
+        var cursor = parent
+        while cursor.path != canonicalVault.path && cursor.path.hasPrefix(canonicalVault.path + "/") {
+            if itemExists(at: cursor) {
+                if isSymbolicLink(at: cursor) || !isRealDirectory(at: cursor) {
+                    throw FolderMoveError.unsafeSymlinkAncestor(
+                        relativeDisplayPath(of: cursor, vaultRoot: canonicalVault)
+                    )
+                }
+                break
+            }
+            missing.append(cursor)
+            cursor = cursor.deletingLastPathComponent()
+        }
+
+        for dir in missing.reversed() {
+            try fm.createDirectory(at: dir, withIntermediateDirectories: false)
+            ledger.createdDirectories.append(dir)
+        }
+    }
+
+    private static func preflightMerge(
+        from src: URL,
+        to dst: URL,
+        vaultRoot: URL
+    ) throws {
+        let fm = FileManager.default
+        let children = try fm.contentsOfDirectory(atPath: src.path).sorted()
+        for name in children {
+            let srcChild = src.appendingPathComponent(name)
+            let dstChild = dst.appendingPathComponent(name)
+
+            guard itemExists(at: dstChild) else { continue }
+
+            let srcIsDir = isRealDirectory(at: srcChild)
+            let dstIsDir = isRealDirectory(at: dstChild)
+
+            if isSymbolicLink(at: dstChild) {
+                throw FolderMoveError.unsafeSymlinkAncestor(relativeDisplayPath(of: dstChild, vaultRoot: vaultRoot))
+            }
+
+            if srcIsDir && dstIsDir {
+                try preflightMerge(from: srcChild, to: dstChild, vaultRoot: vaultRoot)
+            } else if srcIsDir != dstIsDir {
+                throw FolderMoveError.typeConflict(relativeDisplayPath(of: dstChild, vaultRoot: vaultRoot))
+            } else if name == ".DS_Store" {
+                continue
+            } else if !isSymbolicLink(at: srcChild) && srcChild.pathExtension.lowercased() == "md" {
+                continue
+            } else {
+                // Colliding non-.md attachment or symlink: renaming would silently break relative note links.
+                throw FolderMoveError.conflictingAttachment(relativeDisplayPath(of: dstChild, vaultRoot: vaultRoot))
+            }
+        }
+    }
+
+    private static func executeMerge(
+        from src: URL,
+        to dst: URL,
+        vaultRoot: URL,
+        ledger: inout FolderMoveLedger
+    ) throws {
+        let fm = FileManager.default
+        let children = try fm.contentsOfDirectory(atPath: src.path).sorted()
+        for name in children {
+            let srcChild = src.appendingPathComponent(name)
+            let dstChild = dst.appendingPathComponent(name)
+
+            if !itemExists(at: dstChild) {
+                try fm.moveItem(at: srcChild, to: dstChild)
+                ledger.movedEntries.append(.init(from: srcChild, to: dstChild))
+            } else if isRealDirectory(at: srcChild) && isRealDirectory(at: dstChild) {
+                try executeMerge(from: srcChild, to: dstChild, vaultRoot: vaultRoot, ledger: &ledger)
+            } else if name == ".DS_Store" {
+                // Finder metadata already exists in dst; drop source duplicate so src can be removed.
+                try fm.removeItem(at: srcChild)
+            } else if !isSymbolicLink(at: srcChild) && srcChild.pathExtension.lowercased() == "md" {
+                let uniqueDst = uniqueURL(for: dstChild, isDirectory: false)
+                try fm.moveItem(at: srcChild, to: uniqueDst)
+                ledger.movedEntries.append(.init(from: srcChild, to: uniqueDst))
+            } else {
+                throw FolderMoveError.conflictingAttachment(relativeDisplayPath(of: dstChild, vaultRoot: vaultRoot))
+            }
+        }
+
+        try fm.removeItem(at: src)
+        ledger.removedSourceDirectories.append(src)
+    }
+
+    private static func rollback(_ ledger: FolderMoveLedger) {
+        let fm = FileManager.default
+        for dir in ledger.removedSourceDirectories.reversed() where !itemExists(at: dir) {
+            try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+        for entry in ledger.movedEntries.reversed() where itemExists(at: entry.to) && !itemExists(at: entry.from) {
+            let parent = entry.from.deletingLastPathComponent()
+            if !itemExists(at: parent) {
+                try? fm.createDirectory(at: parent, withIntermediateDirectories: true)
+            }
+            try? fm.moveItem(at: entry.to, to: entry.from)
+        }
+        removeEmptyDirectories(ledger.createdDirectories.reversed())
+    }
+
+    private static func removeEmptyDirectories<S: Sequence>(_ dirs: S) where S.Element == URL {
+        let fm = FileManager.default
+        for dir in dirs {
+            guard isRealDirectory(at: dir),
+                  let contents = try? fm.contentsOfDirectory(atPath: dir.path),
+                  contents.isEmpty else { continue }
+            try? fm.removeItem(at: dir)
+        }
+    }
+}

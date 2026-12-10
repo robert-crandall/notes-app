@@ -121,9 +121,12 @@ struct NoteHeading: Identifiable, Hashable, Sendable {
 struct FolderNode: Identifiable, Hashable, Sendable {
     let id: String
     let name: String
-    let isArchiveRoot: Bool
     var subfolders: [FolderNode]
     var notes: [NoteItem]
+
+    var isArchived: Bool {
+        id.hasPrefix("_archive/")
+    }
 
     var totalNoteCount: Int {
         notes.count + subfolders.reduce(0) { $0 + $1.totalNoteCount }

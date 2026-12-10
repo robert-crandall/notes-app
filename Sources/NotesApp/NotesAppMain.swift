@@ -135,6 +135,28 @@ struct NotesAppMain: App {
                 .keyboardShortcut(.delete, modifiers: [.command, .shift])
                 .disabled(store.selectedNote == nil)
 
+                Divider()
+
+                let selectedFolder = store.isThreePaneVisible ? store.selectedFolderPath : nil
+                let isArchivedFolder = selectedFolder?.hasPrefix("_archive/") == true
+                Button(isArchivedFolder ? "Restore Folder" : "Archive Folder") {
+                    guard let folder = selectedFolder else { return }
+                    if isArchivedFolder {
+                        store.unarchiveFolder(folder)
+                    } else {
+                        store.archiveFolder(folder)
+                    }
+                }
+                .disabled(selectedFolder == nil)
+
+                Button("Move Folder to Trash", role: .destructive) {
+                    guard let folder = selectedFolder else { return }
+                    store.deleteFolder(folder)
+                }
+                .disabled(selectedFolder == nil)
+
+                Divider()
+
                 Button("Toggle WYSIWYG / Raw Markdown") {
                     store.toggleEditorSurfaceMode()
                 }

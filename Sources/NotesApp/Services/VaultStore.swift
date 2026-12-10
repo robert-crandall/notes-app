@@ -20,6 +20,8 @@ final class VaultStore {
     var allNotes: [NoteItem] = []
     var rootFolders: [FolderNode] = []
     var rootLooseNotes: [NoteItem] = []
+    var archivedRootFolders: [FolderNode] = []
+    var archivedLooseNotes: [NoteItem] = []
     var archivedNotes: [NoteItem] = []
     var recentNotes: [NoteItem] = []
 
@@ -28,32 +30,36 @@ final class VaultStore {
     var editorSurfaceMode: EditorSurfaceMode = .wysiwyg
     var editorLoadGeneration: Int = 0
     var editorZoom: Double = 1.0 {
-        didSet { UserDefaults.standard.set(editorZoom, forKey: "notesapp.editorZoom") }
+        didSet { defaults.set(editorZoom, forKey: "notesapp.editorZoom") }
     }
-    var sidebarSection: SidebarSection = .notes
+    var sidebarSection: SidebarSection = .notes {
+        didSet {
+            reconcileSelectedFolderForCurrentSection()
+        }
+    }
     var expandedFolders: Set<String> = []
 
     var showSidebar: Bool = true {
-        didSet { UserDefaults.standard.set(showSidebar, forKey: "notesapp.showSidebar") }
+        didSet { defaults.set(showSidebar, forKey: "notesapp.showSidebar") }
     }
     var useThreePaneLayout: Bool = false {
-        didSet { UserDefaults.standard.set(useThreePaneLayout, forKey: "notesapp.useThreePaneLayout") }
+        didSet { defaults.set(useThreePaneLayout, forKey: "notesapp.useThreePaneLayout") }
     }
     var selectedFolderPath: String? = nil
     var noteListSortOrder: NoteListSortOrder = .modifiedNewest {
-        didSet { UserDefaults.standard.set(noteListSortOrder.rawValue, forKey: "notesapp.noteListSortOrder") }
+        didSet { defaults.set(noteListSortOrder.rawValue, forKey: "notesapp.noteListSortOrder") }
     }
     var showInspector: Bool = false {
-        didSet { UserDefaults.standard.set(showInspector, forKey: "notesapp.showInspector") }
+        didSet { defaults.set(showInspector, forKey: "notesapp.showInspector") }
     }
     var inspectorTab: InspectorTab = .info
     var showQuickSwitcher: Bool = false
     var showRenamePrompt: Bool = false
     var themeStyle: AppThemeStyle = .quietStudio {
-        didSet { UserDefaults.standard.set(themeStyle.rawValue, forKey: "notesapp.themeStyle") }
+        didSet { defaults.set(themeStyle.rawValue, forKey: "notesapp.themeStyle") }
     }
     var themeMode: AppThemeMode = .system {
-        didSet { UserDefaults.standard.set(themeMode.rawValue, forKey: "notesapp.themeMode") }
+        didSet { defaults.set(themeMode.rawValue, forKey: "notesapp.themeMode") }
     }
 
     var headings: [NoteHeading] = []
@@ -71,6 +77,10 @@ final class VaultStore {
     var errorBanner: ErrorBanner?
 
     let editorController = EditorBridgeController()
+    private let defaults: UserDefaults
+    private let trashItemHandler: (URL) throws -> URL?
+    private let flushEditorHandler: ((@escaping @MainActor (Bool) -> Void) -> Void)?
+    private let flushTimeoutDuration: Duration
     private let gitService = GitService()
     private var vaultWatcher: VaultWatcher?
     private var lastInternalWriteAt: Date = .distantPast
@@ -78,6 +88,28 @@ final class VaultStore {
     private var toastDismissTask: Task<Void, Never>?
     private var historyTask: Task<Void, Never>?
     private var activeEditorToggleToken: UUID?
+
+    private nonisolated static func defaultTrashItem(at url: URL) throws -> URL? {
+        var trashedNSURL: NSURL?
+        try FileManager.default.trashItem(at: url, resultingItemURL: &trashedNSURL)
+        return trashedNSURL as URL?
+    }
+
+    private func reconcileSelectedFolderForCurrentSection() {
+        guard let folder = selectedFolderPath else { return }
+        switch sidebarSection {
+        case .notes:
+            if folder.hasPrefix("_archive/") {
+                selectedFolderPath = nil
+            }
+        case .recent:
+            selectedFolderPath = nil
+        case .archive:
+            if !folder.hasPrefix("_archive/") {
+                selectedFolderPath = nil
+            }
+        }
+    }
 
     var selectedNote: NoteItem? {
         guard let id = selectedNoteID else { return nil }
@@ -115,7 +147,13 @@ final class VaultStore {
         case .recent:
             base = recentNotes
         case .archive:
-            base = allNotes.filter(\.isArchived)
+            let archived = allNotes.filter(\.isArchived)
+            if let folder = selectedFolderPath, folder.hasPrefix("_archive/") {
+                let prefix = folder + "/"
+                base = archived.filter { $0.folderPath == folder || $0.folderPath.hasPrefix(prefix) }
+            } else {
+                base = archived
+            }
         }
 
         switch noteListSortOrder {
@@ -128,9 +166,19 @@ final class VaultStore {
         }
     }
 
-    init(initialVaultURL: URL? = nil) {
+    init(
+        initialVaultURL: URL? = nil,
+        defaults: UserDefaults = .standard,
+        startWatching: Bool = true,
+        flushTimeout: Duration = .seconds(2),
+        flushEditor: ((@escaping @MainActor (Bool) -> Void) -> Void)? = nil,
+        trashItem: @escaping (URL) throws -> URL? = VaultStore.defaultTrashItem
+    ) {
         self.vaultURL = initialVaultURL ?? Self.defaultLiveVaultURL
-        let defaults = UserDefaults.standard
+        self.defaults = defaults
+        self.flushTimeoutDuration = flushTimeout
+        self.flushEditorHandler = flushEditor
+        self.trashItemHandler = trashItem
         if let rawStyle = defaults.string(forKey: "notesapp.themeStyle"),
            let style = AppThemeStyle(rawValue: rawStyle) {
             self.themeStyle = style
@@ -157,7 +205,9 @@ final class VaultStore {
             self.showInspector = defaults.bool(forKey: "notesapp.showInspector")
         }
         reloadVault()
-        startWatchingVault()
+        if startWatching {
+            startWatchingVault()
+        }
     }
 
     private func startWatchingVault() {
@@ -200,7 +250,8 @@ final class VaultStore {
     // MARK: - Vault Loading & Indexing
 
     func reloadVault() {
-        let rootURL = vaultURL
+        let rootURL = vaultURL.standardizedFileURL.resolvingSymlinksInPath()
+        let rootPrefix = rootURL.path.hasSuffix("/") ? rootURL.path : rootURL.path + "/"
         let fm = FileManager.default
 
         let ignoredTopLevel: Set<String> = [".git", ".obsidian", ".obsidian.mobile", ".DS_Store"]
@@ -212,7 +263,9 @@ final class VaultStore {
             options: [.skipsPackageDescendants]
         ) {
             for case let fileURL as URL in enumerator {
-                let rel = fileURL.path.replacingOccurrences(of: rootURL.path + "/", with: "")
+                let filePath = fileURL.standardizedFileURL.path
+                guard filePath.hasPrefix(rootPrefix) else { continue }
+                let rel = String(filePath.dropFirst(rootPrefix.count))
                 let firstComponent = rel.split(separator: "/").first.map(String.init) ?? ""
                 if ignoredTopLevel.contains(firstComponent) {
                     enumerator.skipDescendants()
@@ -259,8 +312,10 @@ final class VaultStore {
 
         if let folder = selectedFolderPath, !folder.isEmpty {
             let prefix = folder + "/"
+            let expectingArchived = folder.hasPrefix("_archive/")
             let folderStillExists = allNotes.contains { note in
-                !note.isArchived && (note.folderPath == folder || note.folderPath.hasPrefix(prefix))
+                note.isArchived == expectingArchived &&
+                (note.folderPath == folder || note.folderPath.hasPrefix(prefix))
             }
             if !folderStillExists {
                 selectedFolderPath = nil
@@ -292,7 +347,19 @@ final class VaultStore {
     }
 
     private func buildFolderTree() {
-        let activeNotes = allNotes.filter { !$0.isArchived }
+        let activeTree = Self.buildTree(from: allNotes.filter { !$0.isArchived }, leadingPrefix: nil)
+        rootFolders = activeTree.folders
+        rootLooseNotes = activeTree.looseNotes
+
+        let archivedTree = Self.buildTree(from: allNotes.filter(\.isArchived), leadingPrefix: "_archive")
+        archivedRootFolders = archivedTree.folders
+        archivedLooseNotes = archivedTree.looseNotes
+    }
+
+    private static func buildTree(
+        from notes: [NoteItem],
+        leadingPrefix: String?
+    ) -> (folders: [FolderNode], looseNotes: [NoteItem]) {
         var loose: [NoteItem] = []
 
         final class Builder {
@@ -308,7 +375,6 @@ final class VaultStore {
                 FolderNode(
                     id: id,
                     name: name,
-                    isArchiveRoot: id == "_archive",
                     subfolders: children.values
                         .map { $0.toNode() }
                         .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending },
@@ -318,13 +384,16 @@ final class VaultStore {
         }
 
         let root = Builder(id: "", name: "")
-        for note in activeNotes {
-            let parts = note.folderPath.split(separator: "/").map(String.init)
+        for note in notes {
+            var parts = note.folderPath.split(separator: "/").map(String.init)
+            if let leadingPrefix, parts.first == leadingPrefix {
+                parts.removeFirst()
+            }
             if parts.isEmpty {
                 loose.append(note)
             } else {
                 var current = root
-                var accPath = ""
+                var accPath = leadingPrefix ?? ""
                 for part in parts {
                     accPath = accPath.isEmpty ? part : "\(accPath)/\(part)"
                     if let existing = current.children[part] {
@@ -339,10 +408,11 @@ final class VaultStore {
             }
         }
 
-        rootLooseNotes = loose.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
-        rootFolders = root.children.values
+        let sortedLoose = loose.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
+        let sortedFolders = root.children.values
             .map { $0.toNode() }
             .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        return (sortedFolders, sortedLoose)
     }
 
     // MARK: - Selection & Navigation
@@ -356,11 +426,19 @@ final class VaultStore {
         externalChangeDetected = false
         editorLoadGeneration += 1
         expandAncestors(of: note)
-        if useThreePaneLayout && sidebarSection == .notes && !note.isArchived,
-           let folder = selectedFolderPath, !folder.isEmpty {
-            let prefix = folder + "/"
-            if note.folderPath != folder && !note.folderPath.hasPrefix(prefix) {
-                selectedFolderPath = note.folderPath.isEmpty ? nil : note.folderPath
+        if useThreePaneLayout {
+            if sidebarSection == .notes && !note.isArchived,
+               let folder = selectedFolderPath, !folder.isEmpty {
+                let prefix = folder + "/"
+                if note.folderPath != folder && !note.folderPath.hasPrefix(prefix) {
+                    selectedFolderPath = note.folderPath.isEmpty ? nil : note.folderPath
+                }
+            } else if sidebarSection == .archive && note.isArchived,
+                      let folder = selectedFolderPath, !folder.isEmpty {
+                let prefix = folder + "/"
+                if note.folderPath != folder && !note.folderPath.hasPrefix(prefix) {
+                    selectedFolderPath = (note.folderPath == "_archive" || note.folderPath.isEmpty) ? nil : note.folderPath
+                }
             }
         }
         if showInspector && inspectorTab == .history {
@@ -445,9 +523,17 @@ final class VaultStore {
     }
 
     func expandAncestors(of note: NoteItem) {
-        guard !note.isArchived, !note.folderPath.isEmpty else { return }
-        let parts = note.folderPath.split(separator: "/").map(String.init)
+        expandFolderAncestors(of: note.folderPath)
+    }
+
+    private func expandFolderAncestors(of folderPath: String) {
+        guard !folderPath.isEmpty, folderPath != "_archive" else { return }
+        var parts = folderPath.split(separator: "/").map(String.init)
         var acc = ""
+        if parts.first == "_archive" {
+            parts.removeFirst()
+            acc = "_archive"
+        }
         for part in parts {
             acc = acc.isEmpty ? part : "\(acc)/\(part)"
             expandedFolders.insert(acc)
@@ -635,6 +721,73 @@ final class VaultStore {
         }
     }
 
+    // MARK: - Unified Flush Boundary
+
+    @MainActor
+    private final class FlushGate {
+        var completed = false
+    }
+
+    private func withFlushedEdits(
+        inVaultRoot vaultRoot: URL,
+        operationName: String,
+        action: @escaping @MainActor () -> Void
+    ) {
+        let runGuarded: @MainActor () -> Void = { [weak self] in
+            guard let self else { return }
+            guard !self.isSwitchingVault,
+                  self.vaultURL.standardizedFileURL == vaultRoot.standardizedFileURL else {
+                return
+            }
+            guard self.flushPendingSave() else { return }
+            action()
+        }
+
+        let flushClosure: ((@escaping @MainActor (Bool) -> Void) -> Void)?
+        if let customFlush = flushEditorHandler {
+            flushClosure = customFlush
+        } else if editorController.canFlush {
+            flushClosure = { [editorController] completion in
+                editorController.flushSave(completion: completion)
+            }
+        } else {
+            flushClosure = nil
+        }
+
+        guard let flushClosure else {
+            runGuarded()
+            return
+        }
+
+        let gate = FlushGate()
+        let timeout = flushTimeoutDuration
+        let timeoutTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: timeout)
+            guard !Task.isCancelled, !gate.completed else { return }
+            gate.completed = true
+            self?.errorBanner = ErrorBanner(
+                summary: "Timed out saving pending edits before \(operationName)",
+                details: "The editor did not finish flushing unsaved changes in time. No files were moved.",
+                retryAction: nil
+            )
+        }
+
+        flushClosure { [weak self] flushed in
+            guard !gate.completed else { return }
+            gate.completed = true
+            timeoutTask.cancel()
+            guard flushed else {
+                self?.errorBanner = ErrorBanner(
+                    summary: "Could not save pending edits before \(operationName)",
+                    details: "The editor failed to flush unsaved changes. No files were moved.",
+                    retryAction: nil
+                )
+                return
+            }
+            runGuarded()
+        }
+    }
+
     // MARK: - First-Class Archive / Unarchive (with 1-click Undo)
 
     func toggleArchiveForSelectedNote() {
@@ -648,75 +801,105 @@ final class VaultStore {
 
     func archiveNote(_ note: NoteItem) {
         guard !note.isArchived else { return }
-        flushPendingSave()
+        let vaultRoot = vaultURL
 
-        let srcURL = vaultURL.appendingPathComponent(note.relativePath)
-        let targetRel = "_archive/\(note.relativePath)"
-        let dstURL = uniqueURL(for: vaultURL.appendingPathComponent(targetRel))
-        let actualArchivedRel = dstURL.path.replacingOccurrences(of: vaultURL.path + "/", with: "")
+        withFlushedEdits(inVaultRoot: vaultRoot, operationName: "archiving \"\(note.title)\"") { [weak self] in
+            guard let self else { return }
+            let srcURL = vaultRoot.appendingPathComponent(note.relativePath)
+            guard FolderMover.itemExists(at: srcURL) else {
+                self.reloadVault()
+                return
+            }
+            let targetRel = "_archive/\(note.relativePath)"
+            let dstURL = self.uniqueURL(for: vaultRoot.appendingPathComponent(targetRel))
+            let actualArchivedRel = dstURL.path.replacingOccurrences(of: vaultRoot.path + "/", with: "")
 
-        do {
-            try FileManager.default.createDirectory(
-                at: dstURL.deletingLastPathComponent(),
-                withIntermediateDirectories: true
-            )
-            try FileManager.default.moveItem(at: srcURL, to: dstURL)
-            let wasSelected = (selectedNoteID == note.id)
-            reloadVault()
-            if wasSelected {
-                if let next = recentNotes.first {
-                    selectNote(next)
-                } else {
-                    selectedNoteID = nil
-                    editorText = ""
+            do {
+                self.lastInternalWriteAt = Date()
+                try FileManager.default.createDirectory(
+                    at: dstURL.deletingLastPathComponent(),
+                    withIntermediateDirectories: true
+                )
+                try FileManager.default.moveItem(at: srcURL, to: dstURL)
+                self.lastInternalWriteAt = Date()
+                let wasSelected = (self.selectedNoteID == note.id)
+                self.reloadVault()
+                if wasSelected {
+                    if let next = self.recentNotes.first {
+                        self.selectNote(next)
+                    } else {
+                        self.selectedNoteID = nil
+                        self.editorText = ""
+                    }
                 }
+                self.showToast("Archived \"\(note.title)\"", undoLabel: "Undo") { [weak self] in
+                    guard let self,
+                          self.vaultURL.standardizedFileURL == vaultRoot.standardizedFileURL,
+                          let archived = self.allNotes.first(where: { $0.id == actualArchivedRel }) else { return }
+                    self.unarchiveNote(archived, announceUndo: false)
+                }
+            } catch {
+                self.errorBanner = ErrorBanner(
+                    summary: "Archive failed for \"\(note.title)\"",
+                    details: "MOVE \(srcURL.path) -> \(dstURL.path)\n\(error.localizedDescription)",
+                    retryAction: { [weak self] in
+                        guard let self,
+                              self.vaultURL.standardizedFileURL == vaultRoot.standardizedFileURL else { return }
+                        self.archiveNote(note)
+                    }
+                )
             }
-            showToast("Archived \"\(note.title)\"", undoLabel: "Undo") { [weak self] in
-                guard let self, let archived = self.allNotes.first(where: { $0.id == actualArchivedRel }) else { return }
-                self.unarchiveNote(archived, announceUndo: false)
-            }
-        } catch {
-            errorBanner = ErrorBanner(
-                summary: "Archive failed for \"\(note.title)\"",
-                details: "MOVE \(srcURL.path) -> \(dstURL.path)\n\(error.localizedDescription)",
-                retryAction: { [weak self] in self?.archiveNote(note) }
-            )
         }
     }
 
     func unarchiveNote(_ note: NoteItem, announceUndo: Bool = true) {
         guard note.isArchived, note.relativePath.hasPrefix("_archive/") else { return }
-        flushPendingSave()
+        let vaultRoot = vaultURL
 
-        let originalRel = String(note.relativePath.dropFirst("_archive/".count))
-        let srcURL = vaultURL.appendingPathComponent(note.relativePath)
-        let dstURL = uniqueURL(for: vaultURL.appendingPathComponent(originalRel))
-        let actualRestoredRel = dstURL.path.replacingOccurrences(of: vaultURL.path + "/", with: "")
-
-        do {
-            try FileManager.default.createDirectory(
-                at: dstURL.deletingLastPathComponent(),
-                withIntermediateDirectories: true
-            )
-            try FileManager.default.moveItem(at: srcURL, to: dstURL)
-            reloadVault()
-            if let restored = allNotes.first(where: { $0.id == actualRestoredRel }) {
-                selectNote(restored)
+        withFlushedEdits(inVaultRoot: vaultRoot, operationName: "restoring \"\(note.title)\"") { [weak self] in
+            guard let self else { return }
+            let originalRel = String(note.relativePath.dropFirst("_archive/".count))
+            let srcURL = vaultRoot.appendingPathComponent(note.relativePath)
+            guard FolderMover.itemExists(at: srcURL) else {
+                self.reloadVault()
+                return
             }
-            if announceUndo {
-                showToast("Restored \"\(note.title)\"", undoLabel: "Undo") { [weak self] in
-                    guard let self, let restored = self.allNotes.first(where: { $0.id == actualRestoredRel }) else { return }
-                    self.archiveNote(restored)
+            let dstURL = self.uniqueURL(for: vaultRoot.appendingPathComponent(originalRel))
+            let actualRestoredRel = dstURL.path.replacingOccurrences(of: vaultRoot.path + "/", with: "")
+
+            do {
+                self.lastInternalWriteAt = Date()
+                try FileManager.default.createDirectory(
+                    at: dstURL.deletingLastPathComponent(),
+                    withIntermediateDirectories: true
+                )
+                try FileManager.default.moveItem(at: srcURL, to: dstURL)
+                self.lastInternalWriteAt = Date()
+                self.reloadVault()
+                if let restored = self.allNotes.first(where: { $0.id == actualRestoredRel }) {
+                    self.selectNote(restored)
                 }
-            } else {
-                showToast("Undid archive for \"\(note.title)\"")
+                if announceUndo {
+                    self.showToast("Restored \"\(note.title)\"", undoLabel: "Undo") { [weak self] in
+                        guard let self,
+                              self.vaultURL.standardizedFileURL == vaultRoot.standardizedFileURL,
+                              let restored = self.allNotes.first(where: { $0.id == actualRestoredRel }) else { return }
+                        self.archiveNote(restored)
+                    }
+                } else {
+                    self.showToast("Undid archive for \"\(note.title)\"")
+                }
+            } catch {
+                self.errorBanner = ErrorBanner(
+                    summary: "Restore failed for \"\(note.title)\"",
+                    details: "MOVE \(srcURL.path) -> \(dstURL.path)\n\(error.localizedDescription)",
+                    retryAction: { [weak self] in
+                        guard let self,
+                              self.vaultURL.standardizedFileURL == vaultRoot.standardizedFileURL else { return }
+                        self.unarchiveNote(note, announceUndo: announceUndo)
+                    }
+                )
             }
-        } catch {
-            errorBanner = ErrorBanner(
-                summary: "Restore failed for \"\(note.title)\"",
-                details: "MOVE \(srcURL.path) -> \(dstURL.path)\n\(error.localizedDescription)",
-                retryAction: { [weak self] in self?.unarchiveNote(note) }
-            )
         }
     }
 
@@ -730,21 +913,18 @@ final class VaultStore {
     func deleteNote(_ note: NoteItem) {
         let vaultRoot = vaultURL
 
-        let performDelete: @MainActor () -> Void = { [weak self] in
-            guard let self,
-                  self.vaultURL.standardizedFileURL == vaultRoot.standardizedFileURL else { return }
-            guard self.flushPendingSave() else { return }
-
+        withFlushedEdits(inVaultRoot: vaultRoot, operationName: "moving \"\(note.title)\" to Trash") { [weak self] in
+            guard let self else { return }
             let srcURL = vaultRoot.appendingPathComponent(note.relativePath)
-            guard FileManager.default.fileExists(atPath: srcURL.path) else {
+            guard FolderMover.itemExists(at: srcURL) else {
                 self.reloadVault()
                 return
             }
 
             do {
-                var trashedNSURL: NSURL?
-                try FileManager.default.trashItem(at: srcURL, resultingItemURL: &trashedNSURL)
-                let trashedURL = trashedNSURL as URL?
+                self.lastInternalWriteAt = Date()
+                let trashedURL = try self.trashItemHandler(srcURL)
+                self.lastInternalWriteAt = Date()
                 let wasSelected = (self.selectedNoteID == note.id)
                 self.reloadVault()
                 if wasSelected {
@@ -774,15 +954,6 @@ final class VaultStore {
                 )
             }
         }
-
-        if editorController.canFlush {
-            editorController.flushSave { flushed in
-                guard flushed else { return }
-                performDelete()
-            }
-        } else {
-            performDelete()
-        }
     }
 
     private func restoreDeletedNote(from trashedURL: URL, toOriginalRelativePath relativePath: String, inVaultRoot vaultRoot: URL, title: String) {
@@ -790,18 +961,19 @@ final class VaultStore {
             showToast("Switch back to \(vaultRoot.lastPathComponent) to undo delete.")
             return
         }
-        let performRestore: @MainActor () -> Void = { [weak self] in
-            guard let self,
-                  self.vaultURL.standardizedFileURL == vaultRoot.standardizedFileURL else { return }
-            guard self.flushPendingSave() else { return }
+
+        withFlushedEdits(inVaultRoot: vaultRoot, operationName: "restoring \"\(title)\" from Trash") { [weak self] in
+            guard let self else { return }
             let dstURL = self.uniqueURL(for: vaultRoot.appendingPathComponent(relativePath))
             let restoredRel = dstURL.path.replacingOccurrences(of: vaultRoot.path + "/", with: "")
             do {
+                self.lastInternalWriteAt = Date()
                 try FileManager.default.createDirectory(
                     at: dstURL.deletingLastPathComponent(),
                     withIntermediateDirectories: true
                 )
                 try FileManager.default.moveItem(at: trashedURL, to: dstURL)
+                self.lastInternalWriteAt = Date()
                 self.reloadVault()
                 if let restored = self.allNotes.first(where: { $0.id == restoredRel }) {
                     self.selectNote(restored)
@@ -815,29 +987,372 @@ final class VaultStore {
                 )
             }
         }
+    }
 
-        if editorController.canFlush {
-            editorController.flushSave { flushed in
-                guard flushed else { return }
-                performRestore()
+    // MARK: - Folder Archive, Restore & Move to Trash (with 1-click Undo)
+
+    private static func folderContains(_ folderID: String, path: String) -> Bool {
+        path == folderID || path.hasPrefix(folderID + "/")
+    }
+
+    private static func noteCountSuffix(_ count: Int) -> String {
+        guard count > 0 else { return "" }
+        return count == 1 ? " (1 note)" : " (\(count) notes)"
+    }
+
+    private func countNotes(inFolder folderID: String) -> Int {
+        allNotes.reduce(0) { count, note in
+            Self.folderContains(folderID, path: note.folderPath) ? count + 1 : count
+        }
+    }
+
+    private func pruneFolderUIState(for folderID: String) {
+        expandedFolders = expandedFolders.filter { !Self.folderContains(folderID, path: $0) }
+        if let selected = selectedFolderPath, Self.folderContains(folderID, path: selected) {
+            selectedFolderPath = nil
+        }
+    }
+
+    private func mappedRelativePath(
+        for originalRelPath: String,
+        via ledger: FolderMoveLedger,
+        in vaultRoot: URL
+    ) -> String? {
+        let canonicalVault = vaultRoot.standardizedFileURL.resolvingSymlinksInPath()
+        let vaultPrefix = canonicalVault.path.hasSuffix("/") ? canonicalVault.path : canonicalVault.path + "/"
+        let originalURL = canonicalVault.appendingPathComponent(originalRelPath)
+
+        for entry in ledger.movedEntries {
+            let fromPath = entry.from.path
+            let toPath = entry.to.path
+            if originalURL.path == fromPath {
+                if toPath.hasPrefix(vaultPrefix) {
+                    return String(toPath.dropFirst(vaultPrefix.count))
+                }
+            } else if originalURL.path.hasPrefix(fromPath + "/") {
+                let suffix = String(originalURL.path.dropFirst(fromPath.count + 1))
+                let mappedPath = (toPath as NSString).appendingPathComponent(suffix)
+                if mappedPath.hasPrefix(vaultPrefix) {
+                    return String(mappedPath.dropFirst(vaultPrefix.count))
+                }
             }
-        } else {
-            performRestore()
+        }
+        return nil
+    }
+
+    func archiveFolder(_ folderID: String) {
+        let vaultRoot = vaultURL
+        let folderName = (folderID as NSString).lastPathComponent
+
+        withFlushedEdits(inVaultRoot: vaultRoot, operationName: "archiving folder \"\(folderName)\"") { [weak self] in
+            guard let self else { return }
+            let srcURL: URL
+            let dstURL: URL
+            do {
+                srcURL = try FolderMover.validateFolderPath(folderID, in: vaultRoot, expectingArchived: false)
+                dstURL = try FolderMover.validateFolderPath("_archive/\(folderID)", in: vaultRoot, expectingArchived: true)
+            } catch {
+                self.errorBanner = ErrorBanner(
+                    summary: "Archive failed for folder \"\(folderName)\"",
+                    details: error.localizedDescription,
+                    retryAction: nil
+                )
+                return
+            }
+
+            guard FolderMover.isRealDirectory(at: srcURL) else {
+                self.reloadVault()
+                return
+            }
+
+            let noteCount = self.countNotes(inFolder: folderID)
+            let prevSelectedID = self.selectedNoteID
+            let prevSelectedInside = prevSelectedID.map { $0.hasPrefix(folderID + "/") } ?? false
+            let wasSelectedFolder = self.selectedFolderPath.map { Self.folderContains(folderID, path: $0) } ?? false
+
+            do {
+                self.lastInternalWriteAt = Date()
+                let ledger = try FolderMover.mergeMove(from: srcURL, to: dstURL, inside: vaultRoot)
+                self.lastInternalWriteAt = Date()
+
+                self.pruneFolderUIState(for: folderID)
+                self.reloadVault()
+
+                if prevSelectedInside {
+                    if let next = self.recentNotes.first {
+                        self.selectNote(next)
+                    } else {
+                        self.selectedNoteID = nil
+                        self.editorText = ""
+                    }
+                }
+
+                let suffix = Self.noteCountSuffix(noteCount)
+                self.showToast("Archived \"\(folderName)\"\(suffix)", undoLabel: "Undo") { [weak self] in
+                    self?.undoFolderMove(
+                        ledger,
+                        inVaultRoot: vaultRoot,
+                        toastText: "Restored \"\(folderName)\"",
+                        restoredFolderID: folderID,
+                        selectFolderAfter: wasSelectedFolder
+                    )
+                }
+            } catch {
+                self.errorBanner = ErrorBanner(
+                    summary: "Archive failed for folder \"\(folderName)\"",
+                    details: "MOVE \(srcURL.path) -> \(dstURL.path)\n\(error.localizedDescription)",
+                    retryAction: { [weak self] in
+                        guard let self,
+                              self.vaultURL.standardizedFileURL == vaultRoot.standardizedFileURL else { return }
+                        self.archiveFolder(folderID)
+                    }
+                )
+            }
+        }
+    }
+
+    func unarchiveFolder(_ archivedFolderID: String) {
+        let vaultRoot = vaultURL
+        let folderName = (archivedFolderID as NSString).lastPathComponent
+
+        withFlushedEdits(inVaultRoot: vaultRoot, operationName: "restoring folder \"\(folderName)\"") { [weak self] in
+            guard let self else { return }
+            let srcURL: URL
+            let dstURL: URL
+            let restoredFolderID: String
+            do {
+                srcURL = try FolderMover.validateFolderPath(archivedFolderID, in: vaultRoot, expectingArchived: true)
+                restoredFolderID = String(archivedFolderID.dropFirst("_archive/".count))
+                dstURL = try FolderMover.validateFolderPath(restoredFolderID, in: vaultRoot, expectingArchived: false)
+            } catch {
+                self.errorBanner = ErrorBanner(
+                    summary: "Restore failed for folder \"\(folderName)\"",
+                    details: error.localizedDescription,
+                    retryAction: nil
+                )
+                return
+            }
+
+            guard FolderMover.isRealDirectory(at: srcURL) else {
+                self.reloadVault()
+                return
+            }
+
+            let noteCount = self.countNotes(inFolder: archivedFolderID)
+            let prevSelectedID = self.selectedNoteID
+            let prevSelectedInside = prevSelectedID.map { $0.hasPrefix(archivedFolderID + "/") } ?? false
+            let wasSelectedFolder = self.selectedFolderPath.map { Self.folderContains(archivedFolderID, path: $0) } ?? false
+
+            do {
+                self.lastInternalWriteAt = Date()
+                let ledger = try FolderMover.mergeMove(from: srcURL, to: dstURL, inside: vaultRoot)
+                self.lastInternalWriteAt = Date()
+
+                self.pruneFolderUIState(for: archivedFolderID)
+                self.reloadVault()
+
+                if prevSelectedInside,
+                   let prevSelectedID,
+                   let mappedID = self.mappedRelativePath(for: prevSelectedID, via: ledger, in: vaultRoot),
+                   let restoredNote = self.allNotes.first(where: { $0.id == mappedID }) {
+                    self.selectNote(restoredNote)
+                }
+
+                if wasSelectedFolder {
+                    self.sidebarSection = .notes
+                    self.selectedFolderPath = restoredFolderID
+                    self.expandFolderAncestors(of: restoredFolderID)
+                }
+
+                let suffix = Self.noteCountSuffix(noteCount)
+                self.showToast("Restored \"\(folderName)\"\(suffix)", undoLabel: "Undo") { [weak self] in
+                    self?.undoFolderMove(
+                        ledger,
+                        inVaultRoot: vaultRoot,
+                        toastText: "Re-archived \"\(folderName)\"",
+                        restoredFolderID: archivedFolderID,
+                        selectFolderAfter: wasSelectedFolder
+                    )
+                }
+            } catch {
+                self.errorBanner = ErrorBanner(
+                    summary: "Restore failed for folder \"\(folderName)\"",
+                    details: "MOVE \(srcURL.path) -> \(dstURL.path)\n\(error.localizedDescription)",
+                    retryAction: { [weak self] in
+                        guard let self,
+                              self.vaultURL.standardizedFileURL == vaultRoot.standardizedFileURL else { return }
+                        self.unarchiveFolder(archivedFolderID)
+                    }
+                )
+            }
+        }
+    }
+
+    private func undoFolderMove(
+        _ ledger: FolderMoveLedger,
+        inVaultRoot vaultRoot: URL,
+        toastText: String,
+        restoredFolderID: String,
+        selectFolderAfter: Bool
+    ) {
+        guard vaultURL.standardizedFileURL == vaultRoot.standardizedFileURL else {
+            showToast("Switch back to \(vaultRoot.lastPathComponent) to undo.")
+            return
+        }
+
+        withFlushedEdits(inVaultRoot: vaultRoot, operationName: "undoing folder move") { [weak self] in
+            guard let self else { return }
+            do {
+                self.lastInternalWriteAt = Date()
+                let result = try FolderMover.reverse(ledger, inside: vaultRoot)
+                self.lastInternalWriteAt = Date()
+
+                self.reloadVault()
+                if selectFolderAfter {
+                    let isArchivedTarget = restoredFolderID.hasPrefix("_archive/")
+                    self.sidebarSection = isArchivedTarget ? .archive : .notes
+                    let folderExists = self.allNotes.contains {
+                        $0.isArchived == isArchivedTarget && Self.folderContains(restoredFolderID, path: $0.folderPath)
+                    }
+                    if folderExists {
+                        self.selectedFolderPath = restoredFolderID
+                        self.expandFolderAncestors(of: restoredFolderID)
+                    }
+                }
+
+                if result.skippedMissingCount > 0 {
+                    self.showToast("\(toastText) (\(result.skippedMissingCount) missing skipped)")
+                } else {
+                    self.showToast(toastText)
+                }
+            } catch {
+                self.errorBanner = ErrorBanner(
+                    summary: "Undo failed for folder move",
+                    details: error.localizedDescription,
+                    retryAction: nil
+                )
+            }
+        }
+    }
+
+    func deleteFolder(_ folderID: String) {
+        let vaultRoot = vaultURL
+        let folderName = (folderID as NSString).lastPathComponent
+
+        withFlushedEdits(inVaultRoot: vaultRoot, operationName: "moving folder \"\(folderName)\" to Trash") { [weak self] in
+            guard let self else { return }
+            let srcURL: URL
+            do {
+                srcURL = try FolderMover.validateFolderPath(folderID, in: vaultRoot, expectingArchived: nil)
+            } catch {
+                self.errorBanner = ErrorBanner(
+                    summary: "Delete failed for folder \"\(folderName)\"",
+                    details: error.localizedDescription,
+                    retryAction: nil
+                )
+                return
+            }
+
+            guard FolderMover.isRealDirectory(at: srcURL) else {
+                self.reloadVault()
+                return
+            }
+
+            let noteCount = self.countNotes(inFolder: folderID)
+            let prevSelectedID = self.selectedNoteID
+            let prevSelectedInside = prevSelectedID.map { $0.hasPrefix(folderID + "/") } ?? false
+            let wasSelectedFolder = self.selectedFolderPath.map { Self.folderContains(folderID, path: $0) } ?? false
+
+            do {
+                self.lastInternalWriteAt = Date()
+                let trashedURL = try self.trashItemHandler(srcURL)
+                self.lastInternalWriteAt = Date()
+
+                self.pruneFolderUIState(for: folderID)
+                self.reloadVault()
+
+                if prevSelectedInside {
+                    if let next = self.recentNotes.first {
+                        self.selectNote(next)
+                    } else {
+                        self.selectedNoteID = nil
+                        self.editorText = ""
+                    }
+                }
+
+                let suffix = Self.noteCountSuffix(noteCount)
+                if let trashedURL {
+                    self.showToast("Moved \"\(folderName)\" to Trash\(suffix)", undoLabel: "Undo") { [weak self] in
+                        self?.restoreDeletedFolder(
+                            from: trashedURL,
+                            toOriginalRelativePath: folderID,
+                            inVaultRoot: vaultRoot,
+                            name: folderName,
+                            selectFolderAfter: wasSelectedFolder
+                        )
+                    }
+                } else {
+                    self.showToast("Moved \"\(folderName)\" to Trash\(suffix)")
+                }
+            } catch {
+                self.errorBanner = ErrorBanner(
+                    summary: "Delete failed for folder \"\(folderName)\"",
+                    details: "TRASH \(srcURL.path)\n\(error.localizedDescription)",
+                    retryAction: { [weak self] in
+                        guard let self,
+                              self.vaultURL.standardizedFileURL == vaultRoot.standardizedFileURL else { return }
+                        self.deleteFolder(folderID)
+                    }
+                )
+            }
+        }
+    }
+
+    private func restoreDeletedFolder(
+        from trashedURL: URL,
+        toOriginalRelativePath folderID: String,
+        inVaultRoot vaultRoot: URL,
+        name: String,
+        selectFolderAfter: Bool
+    ) {
+        guard vaultURL.standardizedFileURL == vaultRoot.standardizedFileURL else {
+            showToast("Switch back to \(vaultRoot.lastPathComponent) to undo delete.")
+            return
+        }
+
+        withFlushedEdits(inVaultRoot: vaultRoot, operationName: "restoring folder \"\(name)\" from Trash") { [weak self] in
+            guard let self else { return }
+            do {
+                let dstURL = try FolderMover.validateFolderPath(folderID, in: vaultRoot, expectingArchived: nil)
+                self.lastInternalWriteAt = Date()
+                _ = try FolderMover.restoreDirectory(from: trashedURL, to: dstURL, inside: vaultRoot)
+                self.lastInternalWriteAt = Date()
+
+                self.reloadVault()
+                if selectFolderAfter {
+                    let isArchivedTarget = folderID.hasPrefix("_archive/")
+                    self.sidebarSection = isArchivedTarget ? .archive : .notes
+                    let folderExists = self.allNotes.contains {
+                        $0.isArchived == isArchivedTarget && Self.folderContains(folderID, path: $0.folderPath)
+                    }
+                    if folderExists {
+                        self.selectedFolderPath = folderID
+                        self.expandFolderAncestors(of: folderID)
+                    }
+                }
+                self.showToast("Restored \"\(name)\" from Trash")
+            } catch {
+                self.errorBanner = ErrorBanner(
+                    summary: "Restore from Trash failed for folder \"\(name)\"",
+                    details: "MOVE \(trashedURL.path) -> \(folderID)\n\(error.localizedDescription)",
+                    retryAction: nil
+                )
+            }
         }
     }
 
     private func uniqueURL(for url: URL) -> URL {
-        let fm = FileManager.default
-        if !fm.fileExists(atPath: url.path) { return url }
-        let dir = url.deletingLastPathComponent()
-        let base = url.deletingPathExtension().lastPathComponent
-        let ext = url.pathExtension
-        var counter = 2
-        while true {
-            let candidate = dir.appendingPathComponent("\(base) \(counter).\(ext)")
-            if !fm.fileExists(atPath: candidate.path) { return candidate }
-            counter += 1
-        }
+        FolderMover.uniqueURL(for: url, isDirectory: false)
     }
 
     // MARK: - Vault Switching
@@ -855,7 +1370,7 @@ final class VaultStore {
             guard let self else { return }
             defer { self.isSwitchingVault = false }
             guard self.flushPendingSave() else { return }
-            UserDefaults.standard.set(url.path, forKey: "notesapp.vaultPath")
+            self.defaults.set(url.path, forKey: "notesapp.vaultPath")
             self.vaultURL = url
             self.selectedNoteID = nil
             self.selectedFolderPath = nil

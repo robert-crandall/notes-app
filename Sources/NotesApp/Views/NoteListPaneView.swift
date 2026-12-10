@@ -19,6 +19,9 @@ struct NoteListPaneView: View {
         case .recent:
             return "Recent"
         case .archive:
+            if let folder = store.selectedFolderPath, folder.hasPrefix("_archive/") {
+                return (folder as NSString).lastPathComponent
+            }
             return "Archive"
         }
     }
@@ -88,7 +91,7 @@ struct NoteListPaneView: View {
     }
 
     private func shouldShowFolderSubtitle(for note: NoteItem) -> Bool {
-        if store.sidebarSection != .notes { return true }
+        if store.sidebarSection == .recent { return true }
         guard let selectedFolder = store.selectedFolderPath else { return true }
         return note.folderPath != selectedFolder
     }
@@ -185,6 +188,28 @@ struct NoteListPaneView: View {
             .menuStyle(.borderlessButton)
             .fixedSize()
             .help("Sort notes")
+
+            if let selectedFolder = store.selectedFolderPath,
+               store.sidebarSection == .notes || store.sidebarSection == .archive {
+                Menu {
+                    FolderActionsMenuContent(
+                        folderID: selectedFolder,
+                        isArchived: selectedFolder.hasPrefix("_archive/"),
+                        store: store
+                    )
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                        .font(.system(size: 13))
+                        .foregroundStyle(palette.inkSecondary)
+                        .frame(width: 36, height: 36)
+                        .contentShape(Rectangle())
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help("Folder actions for \(paneTitle)")
+                .accessibilityLabel("Folder actions for \(paneTitle)")
+            }
 
             Button {
                 newNoteTitle = ""

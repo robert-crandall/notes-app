@@ -16,6 +16,11 @@ let package = Package(
             resources: [
                 .copy("Resources/EditorBundle")
             ]
+        ),
+        .testTarget(
+            name: "NotesAppTests",
+            dependencies: ["NotesApp"],
+            path: "Tests/NotesAppTests"
         )
     ]
 )

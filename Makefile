@@ -28,6 +28,7 @@ reinstall:
 
 test: test-editor
 	swift build
+	swift test
 
 clean:
 	rm -rf .build build Sources/NotesApp/Resources/EditorBundle
