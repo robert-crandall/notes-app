@@ -5,7 +5,7 @@ import CoreServices
 /// Notifies the main actor when `.md` files change on disk outside the app.
 final class VaultWatcher {
     private var stream: FSEventStreamRef?
-    private let queue = DispatchQueue(label: "app.notes.markdown.fsevents", qos: .utility)
+    private let queue = DispatchQueue(label: "app.slate.markdown.fsevents", qos: .utility)
     private let onChanged: @Sendable ([String]) -> Void
 
     init(url: URL, onChanged: @escaping @Sendable ([String]) -> Void) {

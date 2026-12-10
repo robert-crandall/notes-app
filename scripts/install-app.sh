@@ -2,7 +2,8 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-BUNDLE_ID="app.notes.markdown"
+BUNDLE_ID="app.slate.markdown"
+LEGACY_BUNDLE_ID="app.notes.markdown"
 APP_BUNDLE="$ROOT_DIR/build/Slate.app"
 DEST_APP="${INSTALL_DEST:-/Applications/Slate.app}"
 case "$DEST_APP" in
@@ -22,10 +23,14 @@ read_bundle_id() {
   /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$1/Contents/Info.plist" 2>/dev/null || true
 }
 
+is_known_bundle_id() {
+  [ "$1" = "$BUNDLE_ID" ] || [ "$1" = "$LEGACY_BUNDLE_ID" ]
+}
+
 if [ -e "$DEST_APP" ]; then
   EXISTING_BUNDLE_ID="$(read_bundle_id "$DEST_APP")"
-  if [ "$EXISTING_BUNDLE_ID" != "$BUNDLE_ID" ]; then
-    echo "Refusing to replace $DEST_APP: expected CFBundleIdentifier $BUNDLE_ID, got ${EXISTING_BUNDLE_ID:-unknown}." >&2
+  if ! is_known_bundle_id "$EXISTING_BUNDLE_ID"; then
+    echo "Refusing to replace $DEST_APP: expected CFBundleIdentifier $BUNDLE_ID (or $LEGACY_BUNDLE_ID), got ${EXISTING_BUNDLE_ID:-unknown}." >&2
     exit 2
   fi
 fi
@@ -34,7 +39,7 @@ DEST_DIR="$(dirname "$DEST_APP")"
 STAGING_APP="$DEST_DIR/.Slate.app.staging.$$"
 LEGACY_APP=""
 if [ -d "$DEST_DIR/Notes.app" ] && ! [ "$DEST_DIR/Notes.app" -ef "$DEST_APP" ]; then
-  if [ "$(read_bundle_id "$DEST_DIR/Notes.app")" = "$BUNDLE_ID" ]; then
+  if is_known_bundle_id "$(read_bundle_id "$DEST_DIR/Notes.app")"; then
     LEGACY_APP="$DEST_DIR/Notes.app"
   fi
 fi
