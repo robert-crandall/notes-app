@@ -651,6 +651,8 @@ final class VaultStore {
         }
     }
 
+    // MARK: - Delete Note (Move to Trash with 1-click Undo)
+
     func deleteSelectedNote() {
         guard let note = selectedNote else { return }
         deleteNote(note)
@@ -662,13 +664,12 @@ final class VaultStore {
             return
         }
         let vaultRoot = vaultMode.url
-        let isDeletingSelected = (selectedNoteID == note.id)
 
         let performDelete: @MainActor () -> Void = { [weak self] in
-            guard let self, self.vaultMode.url.standardizedFileURL == vaultRoot.standardizedFileURL else { return }
-            if isDeletingSelected {
-                _ = self.flushPendingSave()
-            }
+            guard let self,
+                  !self.vaultMode.isReadOnly,
+                  self.vaultMode.url.standardizedFileURL == vaultRoot.standardizedFileURL else { return }
+            guard self.flushPendingSave() else { return }
 
             let srcURL = vaultRoot.appendingPathComponent(note.relativePath)
             guard FileManager.default.fileExists(atPath: srcURL.path) else {
@@ -701,13 +702,18 @@ final class VaultStore {
                 self.errorBanner = ErrorBanner(
                     summary: "Delete failed for \"\(note.title)\"",
                     details: "TRASH \(srcURL.path)\n\(error.localizedDescription)",
-                    retryAction: { [weak self] in self?.deleteNote(note) }
+                    retryAction: { [weak self] in
+                        guard let self,
+                              self.vaultMode.url.standardizedFileURL == vaultRoot.standardizedFileURL else { return }
+                        self.deleteNote(note)
+                    }
                 )
             }
         }
 
-        if isDeletingSelected && editorController.canFlush {
-            editorController.flushSave { _ in
+        if editorController.canFlush {
+            editorController.flushSave { flushed in
+                guard flushed else { return }
                 performDelete()
             }
         } else {
@@ -724,25 +730,40 @@ final class VaultStore {
             showToast("Switch back to \(vaultRoot.lastPathComponent) to undo delete.")
             return
         }
-        let dstURL = uniqueURL(for: vaultRoot.appendingPathComponent(relativePath))
-        let restoredRel = dstURL.path.replacingOccurrences(of: vaultRoot.path + "/", with: "")
-        do {
-            try FileManager.default.createDirectory(
-                at: dstURL.deletingLastPathComponent(),
-                withIntermediateDirectories: true
-            )
-            try FileManager.default.moveItem(at: trashedURL, to: dstURL)
-            reloadVault()
-            if let restored = allNotes.first(where: { $0.id == restoredRel }) {
-                selectNote(restored)
+        let performRestore: @MainActor () -> Void = { [weak self] in
+            guard let self,
+                  !self.vaultMode.isReadOnly,
+                  self.vaultMode.url.standardizedFileURL == vaultRoot.standardizedFileURL else { return }
+            guard self.flushPendingSave() else { return }
+            let dstURL = self.uniqueURL(for: vaultRoot.appendingPathComponent(relativePath))
+            let restoredRel = dstURL.path.replacingOccurrences(of: vaultRoot.path + "/", with: "")
+            do {
+                try FileManager.default.createDirectory(
+                    at: dstURL.deletingLastPathComponent(),
+                    withIntermediateDirectories: true
+                )
+                try FileManager.default.moveItem(at: trashedURL, to: dstURL)
+                self.reloadVault()
+                if let restored = self.allNotes.first(where: { $0.id == restoredRel }) {
+                    self.selectNote(restored)
+                }
+                self.showToast("Restored \"\(title)\" from Trash")
+            } catch {
+                self.errorBanner = ErrorBanner(
+                    summary: "Restore from Trash failed for \"\(title)\"",
+                    details: "MOVE \(trashedURL.path) -> \(dstURL.path)\n\(error.localizedDescription)",
+                    retryAction: nil
+                )
             }
-            showToast("Restored \"\(title)\" from Trash")
-        } catch {
-            errorBanner = ErrorBanner(
-                summary: "Restore from Trash failed for \"\(title)\"",
-                details: "MOVE \(trashedURL.path) -> \(dstURL.path)\n\(error.localizedDescription)",
-                retryAction: nil
-            )
+        }
+
+        if editorController.canFlush {
+            editorController.flushSave { flushed in
+                guard flushed else { return }
+                performRestore()
+            }
+        } else {
+            performRestore()
         }
     }
 

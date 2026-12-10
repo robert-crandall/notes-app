@@ -187,7 +187,7 @@ struct ContentView: View {
                 .buttonStyle(.plain)
                 .help(store.selectedNote?.isArchived == true ? "Restore from _archive/ (⌘⇧A)" : "Move to _archive/ (⌘⇧A)")
 
-                // Delete / Move to Trash button (⌘⌫)
+                // Delete / Move to Trash button (⌘⇧⌫)
                 Button {
                     store.deleteSelectedNote()
                 } label: {
@@ -201,7 +201,7 @@ struct ContentView: View {
                         )
                 }
                 .buttonStyle(.plain)
-                .help("Move to Trash (⌘⌫)")
+                .help("Move to Trash (⌘⇧⌫)")
 
                 // Right Inspector toggle (⌥⌘0)
                 Button {

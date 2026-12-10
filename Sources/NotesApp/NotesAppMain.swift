@@ -132,7 +132,7 @@ struct NotesAppMain: App {
                 Button("Move to Trash", role: .destructive) {
                     store.deleteSelectedNote()
                 }
-                .keyboardShortcut(.delete, modifiers: .command)
+                .keyboardShortcut(.delete, modifiers: [.command, .shift])
                 .disabled(store.selectedNote == nil)
 
                 Button("Toggle WYSIWYG / Raw Markdown") {
