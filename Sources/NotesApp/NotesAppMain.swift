@@ -215,6 +215,12 @@ struct NotesAppMain: App {
 
     private static func parseCommandLineArgs() -> URL {
         let args = CommandLine.arguments
+        if let removedFlag = args.first(where: { $0 == "--read-only" || $0 == "--sandbox" }) {
+            FileHandle.standardError.write(
+                Data("NotesApp: \(removedFlag) is no longer supported; pass --vault <path> to open a specific folder.\n".utf8)
+            )
+            exit(EXIT_FAILURE)
+        }
         if let vaultIdx = args.firstIndex(of: "--vault"), args.indices.contains(vaultIdx + 1) {
             return URL(fileURLWithPath: args[vaultIdx + 1])
         }
