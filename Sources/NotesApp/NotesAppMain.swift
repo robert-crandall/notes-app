@@ -211,6 +211,10 @@ struct NotesAppMain: App {
                 Button("Divider") { store.editorController.runFormatCommand("hr") }
             }
         }
+
+        Settings {
+            SettingsView(store: store)
+        }
     }
 
     private static func parseCommandLineArgs() -> URL {
