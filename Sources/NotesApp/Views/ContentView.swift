@@ -249,35 +249,16 @@ struct ContentView: View {
                 .help("Toggle Inspector (⌥⌘0)")
             }
 
-            // Theme picker (3 styles x Light/Dark/System)
-            Menu {
-                Section("Theme") {
-                    ForEach(AppThemeStyle.allCases) { style in
-                        Button {
-                            store.themeStyle = style
-                        } label: {
-                            Label(style.displayName, systemImage: store.themeStyle == style ? "checkmark" : "paintpalette")
-                        }
-                    }
-                }
-                Section("Appearance") {
-                    ForEach(AppThemeMode.allCases) { mode in
-                        Button {
-                            store.themeMode = mode
-                        } label: {
-                            Label(mode.rawValue, systemImage: store.themeMode == mode ? "checkmark" : "circle.lefthalf.filled")
-                        }
-                    }
-                }
-            } label: {
-                Image(systemName: effectiveScheme == .dark ? "moon" : "sun.max")
+            // Settings (⌘,)
+            SettingsLink {
+                Image(systemName: "gearshape")
                     .font(.system(size: 13))
                     .foregroundStyle(palette.inkSecondary)
                     .frame(width: 30, height: 30)
             }
-            .menuStyle(.borderlessButton)
-            .fixedSize()
-            .help("Theme & Appearance")
+            .buttonStyle(.plain)
+            .help("Settings (⌘,)")
+            .accessibilityLabel("Settings")
         }
         .padding(.horizontal, 14)
         .frame(height: 46)
