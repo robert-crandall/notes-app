@@ -21,10 +21,18 @@ struct ContentView: View {
             HStack(spacing: 0) {
                 if store.showSidebar {
                     SidebarView(store: store, palette: palette)
-                        .frame(width: 268)
+                        .frame(width: store.useThreePaneLayout ? 228 : 268)
                     Rectangle()
                         .fill(palette.hairline)
                         .frame(width: 1)
+
+                    if store.useThreePaneLayout {
+                        NoteListPaneView(store: store, palette: palette)
+                            .frame(width: 280)
+                        Rectangle()
+                            .fill(palette.hairline)
+                            .frame(width: 1)
+                    }
                 }
 
                 workspacePane
@@ -68,6 +76,7 @@ struct ContentView: View {
         .animation(.easeOut(duration: 0.14), value: store.showQuickSwitcher)
         .animation(.easeOut(duration: 0.14), value: store.showInspector)
         .animation(.easeOut(duration: 0.14), value: store.showSidebar)
+        .animation(.easeOut(duration: 0.14), value: store.useThreePaneLayout)
         .animation(.easeOut(duration: 0.16), value: store.toast)
         .onChange(of: store.showRenamePrompt) { _, isShowing in
             if isShowing {
@@ -124,6 +133,25 @@ struct ContentView: View {
             }
             .buttonStyle(.plain)
             .help("Toggle Sidebar (⌘0)")
+
+            // Optional 3-Pane View toggle (⌥⌘3)
+            Button {
+                store.useThreePaneLayout.toggle()
+                if store.useThreePaneLayout && !store.showSidebar {
+                    store.showSidebar = true
+                }
+            } label: {
+                Image(systemName: "rectangle.split.3x1")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(store.useThreePaneLayout ? palette.accent : palette.inkMuted)
+                    .frame(width: 30, height: 30)
+                    .background(
+                        RoundedRectangle(cornerRadius: Radius.control)
+                            .fill(store.useThreePaneLayout ? palette.accentSoft : Color.clear)
+                    )
+            }
+            .buttonStyle(.plain)
+            .help("Toggle 3-Pane View (⌥⌘3)")
 
             // Breadcrumbs
             if let note = store.selectedNote {

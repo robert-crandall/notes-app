@@ -36,6 +36,13 @@ final class VaultStore {
     var showSidebar: Bool = true {
         didSet { UserDefaults.standard.set(showSidebar, forKey: "notesapp.showSidebar") }
     }
+    var useThreePaneLayout: Bool = false {
+        didSet { UserDefaults.standard.set(useThreePaneLayout, forKey: "notesapp.useThreePaneLayout") }
+    }
+    var selectedFolderPath: String? = nil
+    var noteListSortOrder: NoteListSortOrder = .modifiedNewest {
+        didSet { UserDefaults.standard.set(noteListSortOrder.rawValue, forKey: "notesapp.noteListSortOrder") }
+    }
     var showInspector: Bool = false {
         didSet { UserDefaults.standard.set(showInspector, forKey: "notesapp.showInspector") }
     }
@@ -80,6 +87,33 @@ final class VaultStore {
         allNotes.count - archivedNotes.count
     }
 
+    var notesForMiddlePane: [NoteItem] {
+        let base: [NoteItem]
+        switch sidebarSection {
+        case .notes:
+            let active = allNotes.filter { !$0.isArchived }
+            if let folder = selectedFolderPath, !folder.isEmpty {
+                let prefix = folder + "/"
+                base = active.filter { $0.folderPath == folder || $0.folderPath.hasPrefix(prefix) }
+            } else {
+                base = active
+            }
+        case .recent:
+            base = recentNotes
+        case .archive:
+            base = archivedNotes
+        }
+
+        switch noteListSortOrder {
+        case .modifiedNewest:
+            return base.sorted { $0.modifiedAt > $1.modifiedAt }
+        case .modifiedOldest:
+            return base.sorted { $0.modifiedAt < $1.modifiedAt }
+        case .titleAscending:
+            return base.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
+        }
+    }
+
     init(initialMode: VaultMode? = nil) {
         if let initialMode {
             self.vaultMode = initialMode
@@ -101,6 +135,13 @@ final class VaultStore {
         }
         if defaults.object(forKey: "notesapp.showSidebar") != nil {
             self.showSidebar = defaults.bool(forKey: "notesapp.showSidebar")
+        }
+        if defaults.object(forKey: "notesapp.useThreePaneLayout") != nil {
+            self.useThreePaneLayout = defaults.bool(forKey: "notesapp.useThreePaneLayout")
+        }
+        if let rawSort = defaults.string(forKey: "notesapp.noteListSortOrder"),
+           let sort = NoteListSortOrder(rawValue: rawSort) {
+            self.noteListSortOrder = sort
         }
         if defaults.object(forKey: "notesapp.showInspector") != nil {
             self.showInspector = defaults.bool(forKey: "notesapp.showInspector")
@@ -830,6 +871,7 @@ final class VaultStore {
             }
             self.vaultMode = writable ? .liveWritable(url) : .liveReadOnly(url)
             self.selectedNoteID = nil
+            self.selectedFolderPath = nil
             self.reloadVault()
             self.startWatchingVault()
             self.showToast("Opened \(url.lastPathComponent)\(writable ? "" : " (Read-Only)")")

@@ -147,6 +147,14 @@ struct NotesAppMain: App {
                 }
                 .keyboardShortcut("0", modifiers: .command)
 
+                Button(store.useThreePaneLayout ? "Switch to 2-Pane View" : "Switch to 3-Pane View") {
+                    store.useThreePaneLayout.toggle()
+                    if store.useThreePaneLayout && !store.showSidebar {
+                        store.showSidebar = true
+                    }
+                }
+                .keyboardShortcut("3", modifiers: [.command, .option])
+
                 Button("Toggle Inspector") {
                     store.showInspector.toggle()
                     if store.showInspector && store.inspectorTab == .history {

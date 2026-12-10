@@ -28,6 +28,45 @@ struct NoteItem: Identifiable, Hashable, Sendable {
         }
         return folderPath.isEmpty ? "Vault Root" : folderPath
     }
+
+    /// Concise 2-line plain-text preview for the 3-pane note list.
+    var previewSnippet: String {
+        var lines: [String] = []
+        var scanned = 0
+        for rawLine in content.split(separator: "\n", omittingEmptySubsequences: false) {
+            scanned += 1
+            if scanned > 24 || lines.count >= 2 { break }
+            let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty { continue }
+            if trimmed == "---" || trimmed == "***" { continue }
+            // Strip leading markdown syntax markers for clean preview prose
+            var cleaned = trimmed
+            while cleaned.hasPrefix("#") {
+                cleaned.removeFirst()
+            }
+            cleaned = cleaned.trimmingCharacters(in: .whitespaces)
+            if cleaned.hasPrefix("- [ ] ") || cleaned.hasPrefix("- [x] ") || cleaned.hasPrefix("- [X] ") {
+                cleaned = String(cleaned.dropFirst(6))
+            } else if cleaned.hasPrefix("- ") || cleaned.hasPrefix("* ") || cleaned.hasPrefix("> ") {
+                cleaned = String(cleaned.dropFirst(2))
+            }
+            if cleaned.isEmpty { continue }
+            // Skip first line if it just repeats the note title
+            if lines.isEmpty && cleaned.caseInsensitiveCompare(title) == .orderedSame {
+                continue
+            }
+            lines.append(cleaned)
+        }
+        return lines.joined(separator: " ")
+    }
+}
+
+enum NoteListSortOrder: String, CaseIterable, Identifiable {
+    case modifiedNewest = "Modified (Newest)"
+    case modifiedOldest = "Modified (Oldest)"
+    case titleAscending = "Title (A–Z)"
+
+    var id: String { rawValue }
 }
 
 struct NoteHeading: Identifiable, Hashable, Sendable {
