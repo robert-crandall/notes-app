@@ -33,7 +33,7 @@ fi
 DEST_DIR="$(dirname "$DEST_APP")"
 STAGING_APP="$DEST_DIR/.Slate.app.staging.$$"
 LEGACY_APP=""
-if [ "$DEST_DIR/Notes.app" != "$DEST_APP" ] && [ -d "$DEST_DIR/Notes.app" ]; then
+if [ -d "$DEST_DIR/Notes.app" ] && ! [ "$DEST_DIR/Notes.app" -ef "$DEST_APP" ]; then
   if [ "$(read_bundle_id "$DEST_DIR/Notes.app")" = "$BUNDLE_ID" ]; then
     LEGACY_APP="$DEST_DIR/Notes.app"
   fi
