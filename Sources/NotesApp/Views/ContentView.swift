@@ -20,15 +20,16 @@ struct ContentView: View {
         ZStack {
             HStack(spacing: 0) {
                 if store.showSidebar {
+                    let compactChrome = store.useThreePaneLayout && store.showInspector
                     SidebarView(store: store, palette: palette)
-                        .frame(width: store.useThreePaneLayout ? 228 : 268)
+                        .frame(width: store.useThreePaneLayout ? (compactChrome ? 204 : 228) : 268)
                     Rectangle()
                         .fill(palette.hairline)
                         .frame(width: 1)
 
                     if store.useThreePaneLayout {
                         NoteListPaneView(store: store, palette: palette)
-                            .frame(width: 280)
+                            .frame(width: compactChrome ? 248 : 280)
                         Rectangle()
                             .fill(palette.hairline)
                             .frame(width: 1)
@@ -36,14 +37,14 @@ struct ContentView: View {
                 }
 
                 workspacePane
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .frame(minWidth: 360, maxWidth: .infinity, maxHeight: .infinity)
 
                 if store.showInspector {
                     Rectangle()
                         .fill(palette.hairline)
                         .frame(width: 1)
                     InspectorView(store: store, palette: palette)
-                        .frame(width: 316)
+                        .frame(width: store.isThreePaneVisible ? 292 : 316)
                 }
             }
             .background(palette.canvas)
@@ -136,21 +137,15 @@ struct ContentView: View {
 
             // Optional 3-Pane View toggle (⌃⌘3)
             Button {
-                if store.showSidebar {
-                    store.useThreePaneLayout.toggle()
-                } else {
-                    store.useThreePaneLayout = true
-                    store.showSidebar = true
-                }
+                store.toggleThreePaneLayout()
             } label: {
-                let isThreePaneVisible = store.showSidebar && store.useThreePaneLayout
                 Image(systemName: "rectangle.split.3x1")
                     .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(isThreePaneVisible ? palette.accent : palette.inkMuted)
+                    .foregroundStyle(store.isThreePaneVisible ? palette.accent : palette.inkMuted)
                     .frame(width: 30, height: 30)
                     .background(
                         RoundedRectangle(cornerRadius: Radius.control)
-                            .fill(isThreePaneVisible ? palette.accentSoft : Color.clear)
+                            .fill(store.isThreePaneVisible ? palette.accentSoft : Color.clear)
                     )
             }
             .buttonStyle(.plain)

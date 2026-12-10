@@ -13,6 +13,8 @@ struct NoteItem: Identifiable, Hashable, Sendable {
     let lineCount: Int
     /// Cached plain content for instant in-memory search
     let content: String
+    /// Precomputed 2-line plain-text preview for the 3-pane note list.
+    let previewSnippet: String
 
     var pathComponents: [String] {
         relativePath.split(separator: "/").map(String.init)
@@ -29,34 +31,19 @@ struct NoteItem: Identifiable, Hashable, Sendable {
         return folderPath.isEmpty ? "Vault Root" : folderPath
     }
 
-    /// Concise 2-line plain-text preview for the 3-pane note list.
-    var previewSnippet: String {
-        var lines: [String] = []
-        let splitLines = content.split(maxSplits: 48, omittingEmptySubsequences: false, whereSeparator: \.isNewline)
-        var index = splitLines.startIndex
+    /// Build a concise 2-line plain-text preview without scanning full files on render.
+    static func makePreviewSnippet(content: String, title: String) -> String {
+        var collected: [String] = []
+        var firstLine = true
+        var inPotentialFrontmatter = false
+        var frontmatterBuffer: [String] = []
+        var scannedBodyLines = 0
 
-        // Skip leading YAML frontmatter block (`---` ... `---` or `...`)
-        if index < splitLines.endIndex &&
-            splitLines[index].trimmingCharacters(in: .whitespacesAndNewlines) == "---" {
-            index = splitLines.index(after: index)
-            while index < splitLines.endIndex {
-                let marker = splitLines[index].trimmingCharacters(in: .whitespacesAndNewlines)
-                index = splitLines.index(after: index)
-                if marker == "---" || marker == "..." {
-                    break
-                }
-            }
-        }
-
-        var scanned = 0
-        while index < splitLines.endIndex && scanned < 24 && lines.count < 2 {
-            let rawLine = splitLines[index]
-            index = splitLines.index(after: index)
-            scanned += 1
+        func acceptLine(_ rawLine: String) {
+            scannedBodyLines += 1
             let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmed.isEmpty { continue }
-            if trimmed == "---" || trimmed == "***" { continue }
-            // Strip leading markdown syntax markers for clean preview prose
+            if trimmed.isEmpty { return }
+            if trimmed == "---" || trimmed == "***" { return }
             var cleaned = trimmed
             while cleaned.hasPrefix("#") {
                 cleaned.removeFirst()
@@ -67,14 +54,52 @@ struct NoteItem: Identifiable, Hashable, Sendable {
             } else if cleaned.hasPrefix("- ") || cleaned.hasPrefix("* ") || cleaned.hasPrefix("> ") {
                 cleaned = String(cleaned.dropFirst(2))
             }
-            if cleaned.isEmpty { continue }
-            // Skip first line if it just repeats the note title
-            if lines.isEmpty && cleaned.caseInsensitiveCompare(title) == .orderedSame {
-                continue
+            if cleaned.isEmpty { return }
+            if collected.isEmpty && cleaned.caseInsensitiveCompare(title) == .orderedSame {
+                return
             }
-            lines.append(cleaned)
+            collected.append(cleaned)
         }
-        return lines.joined(separator: " ")
+
+        content.enumerateLines { rawLine, stop in
+            if firstLine {
+                firstLine = false
+                if rawLine.trimmingCharacters(in: .whitespacesAndNewlines) == "---" {
+                    inPotentialFrontmatter = true
+                    return
+                }
+            }
+
+            if inPotentialFrontmatter {
+                let marker = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+                if marker == "---" || marker == "..." {
+                    inPotentialFrontmatter = false
+                    frontmatterBuffer.removeAll(keepingCapacity: false)
+                    return
+                }
+                if frontmatterBuffer.count < 64 {
+                    frontmatterBuffer.append(rawLine)
+                }
+                return
+            }
+
+            acceptLine(rawLine)
+            if collected.count >= 2 || scannedBodyLines >= 24 {
+                stop = true
+            }
+        }
+
+        // Opening `---` had no closing delimiter; treat it as a horizontal rule and scan buffered lines.
+        if inPotentialFrontmatter {
+            for rawLine in frontmatterBuffer {
+                acceptLine(rawLine)
+                if collected.count >= 2 || scannedBodyLines >= 24 {
+                    break
+                }
+            }
+        }
+
+        return collected.joined(separator: " ")
     }
 }
 

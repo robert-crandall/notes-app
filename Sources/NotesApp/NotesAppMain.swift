@@ -69,7 +69,7 @@ struct NotesAppMain: App {
     var body: some Scene {
         WindowGroup("Notes") {
             ContentView(store: store)
-                .frame(minWidth: 960, minHeight: 640)
+                .frame(minWidth: store.isThreePaneVisible ? 1108 : 960, minHeight: 640)
                 .onAppear {
                     appDelegate.store = store
                 }
@@ -147,13 +147,8 @@ struct NotesAppMain: App {
                 }
                 .keyboardShortcut("0", modifiers: .command)
 
-                Button((store.showSidebar && store.useThreePaneLayout) ? "Switch to 2-Pane View" : "Switch to 3-Pane View") {
-                    if store.showSidebar {
-                        store.useThreePaneLayout.toggle()
-                    } else {
-                        store.useThreePaneLayout = true
-                        store.showSidebar = true
-                    }
+                Button(store.isThreePaneVisible ? "Switch to 2-Pane View" : "Switch to 3-Pane View") {
+                    store.toggleThreePaneLayout()
                 }
                 .keyboardShortcut("3", modifiers: [.command, .control])
 

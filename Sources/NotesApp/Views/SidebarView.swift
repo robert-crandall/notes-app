@@ -524,39 +524,78 @@ private struct FolderTreeRow: View {
     }
 
     var body: some View {
+        let leadingIndent = CGFloat(depth) * 14 + 8
+
         VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: 6) {
-                if store.useThreePaneLayout && folder.subfolders.isEmpty {
-                    Color.clear.frame(width: 14, height: 14)
-                } else {
+            if store.useThreePaneLayout {
+                HStack(spacing: 0) {
+                    if folder.subfolders.isEmpty {
+                        Color.clear
+                            .frame(width: leadingIndent + 20, height: 36)
+                    } else {
+                        Button {
+                            toggleExpanded()
+                        } label: {
+                            Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(palette.inkMuted)
+                                .frame(width: 20, height: 36)
+                                .padding(.leading, leadingIndent)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(isExpanded ? "Collapse \(folder.name)" : "Expand \(folder.name)")
+                    }
+
                     Button {
-                        toggleExpanded()
+                        store.sidebarSection = .notes
+                        store.selectedFolderPath = folder.id
                     } label: {
-                        Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundStyle(palette.inkMuted)
-                            .frame(width: 14, height: 24)
-                            .contentShape(Rectangle())
+                        let showFilledFolder = isSelectedFolder || (!folder.subfolders.isEmpty && isExpanded)
+                        HStack(spacing: 6) {
+                            Image(systemName: showFilledFolder ? "folder.fill" : "folder")
+                                .font(.system(size: 13))
+                                .foregroundStyle(isSelectedFolder ? palette.accent : palette.inkSecondary)
+                                .frame(width: 16)
+
+                            Text(folder.name)
+                                .font(.system(size: 13.5, weight: isSelectedFolder ? .semibold : .medium))
+                                .foregroundStyle(palette.inkPrimary)
+                                .lineLimit(1)
+
+                            Spacer()
+
+                            Text("\(folder.totalNoteCount)")
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(palette.inkMuted)
+                        }
+                        .padding(.trailing, 10)
+                        .frame(maxWidth: .infinity, minHeight: 36)
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                 }
-
+                .background(
+                    isSelectedFolder ? palette.selectionBg : Color.clear,
+                    in: RoundedRectangle(cornerRadius: Radius.control)
+                )
+            } else {
                 Button {
-                    if store.useThreePaneLayout {
-                        store.sidebarSection = .notes
-                        store.selectedFolderPath = folder.id
-                    } else {
-                        toggleExpanded()
-                    }
+                    toggleExpanded()
                 } label: {
                     HStack(spacing: 6) {
-                        Image(systemName: (isExpanded || isSelectedFolder) ? "folder.fill" : "folder")
+                        Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(palette.inkMuted)
+                            .frame(width: 14)
+
+                        Image(systemName: isExpanded ? "folder.fill" : "folder")
                             .font(.system(size: 13))
-                            .foregroundStyle(isSelectedFolder ? palette.accent : palette.inkSecondary)
+                            .foregroundStyle(palette.inkSecondary)
                             .frame(width: 16)
 
                         Text(folder.name)
-                            .font(.system(size: 13.5, weight: isSelectedFolder ? .semibold : .medium))
+                            .font(.system(size: 13.5, weight: .medium))
                             .foregroundStyle(palette.inkPrimary)
                             .lineLimit(1)
 
@@ -566,18 +605,13 @@ private struct FolderTreeRow: View {
                             .font(.system(size: 11, design: .monospaced))
                             .foregroundStyle(palette.inkMuted)
                     }
-                    .frame(maxWidth: .infinity, minHeight: 34)
+                    .padding(.leading, leadingIndent)
+                    .padding(.trailing, 10)
+                    .frame(maxWidth: .infinity, minHeight: 36)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
             }
-            .padding(.leading, CGFloat(depth) * 14 + 8)
-            .padding(.trailing, 10)
-            .frame(height: 36)
-            .background(
-                isSelectedFolder ? palette.selectionBg : Color.clear,
-                in: RoundedRectangle(cornerRadius: Radius.control)
-            )
 
             if isExpanded {
                 ForEach(folder.subfolders) { sub in

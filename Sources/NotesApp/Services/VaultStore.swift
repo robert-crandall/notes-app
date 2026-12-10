@@ -87,6 +87,19 @@ final class VaultStore {
         allNotes.count - archivedNotes.count
     }
 
+    var isThreePaneVisible: Bool {
+        showSidebar && useThreePaneLayout
+    }
+
+    func toggleThreePaneLayout() {
+        if showSidebar {
+            useThreePaneLayout.toggle()
+        } else {
+            useThreePaneLayout = true
+            showSidebar = true
+        }
+    }
+
     var notesForMiddlePane: [NoteItem] {
         let base: [NoteItem]
         switch sidebarSection {
@@ -230,7 +243,8 @@ final class VaultStore {
                     byteSize: Int64(values.fileSize ?? content.utf8.count),
                     wordCount: words,
                     lineCount: lines,
-                    content: content
+                    content: content,
+                    previewSnippet: NoteItem.makePreviewSnippet(content: content, title: title)
                 ))
             }
         }
@@ -245,6 +259,16 @@ final class VaultStore {
         )
 
         buildFolderTree()
+
+        if let folder = selectedFolderPath, !folder.isEmpty {
+            let prefix = folder + "/"
+            let folderStillExists = allNotes.contains { note in
+                !note.isArchived && (note.folderPath == folder || note.folderPath.hasPrefix(prefix))
+            }
+            if !folderStillExists {
+                selectedFolderPath = nil
+            }
+        }
 
         // Preserve selection if still valid, otherwise select first sensible note
         if let currentID = selectedNoteID, let match = allNotes.first(where: { $0.id == currentID }) {
@@ -335,6 +359,13 @@ final class VaultStore {
         externalChangeDetected = false
         editorLoadGeneration += 1
         expandAncestors(of: note)
+        if useThreePaneLayout && sidebarSection == .notes && !note.isArchived,
+           let folder = selectedFolderPath, !folder.isEmpty {
+            let prefix = folder + "/"
+            if note.folderPath != folder && !note.folderPath.hasPrefix(prefix) {
+                selectedFolderPath = note.folderPath.isEmpty ? nil : note.folderPath
+            }
+        }
         if showInspector && inspectorTab == .history {
             refreshSelectedNoteHistory()
         }
@@ -472,7 +503,8 @@ final class VaultStore {
                     byteSize: Int64(text.utf8.count),
                     wordCount: text.split(whereSeparator: \.isWhitespace).count,
                     lineCount: text.isEmpty ? 0 : text.components(separatedBy: .newlines).count,
-                    content: text
+                    content: text,
+                    previewSnippet: NoteItem.makePreviewSnippet(content: text, title: old.title)
                 )
                 allNotes[idx] = updated
                 recentNotes = Array(
