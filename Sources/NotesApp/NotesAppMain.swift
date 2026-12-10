@@ -5,23 +5,49 @@ import AppKit
 final class NotesAppDelegate: NSObject, NSApplicationDelegate {
     weak var store: VaultStore?
 
+    private func confirmQuitDespiteSaveFailure(message: String) -> Bool {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Could not save latest changes"
+        alert.informativeText = message
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Quit Anyway")
+        return alert.runModal() == .alertSecondButtonReturn
+    }
+
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let store else { return .terminateNow }
         guard store.editorController.canFlush else {
-            return store.flushPendingSave() ? .terminateNow : .terminateCancel
+            if store.flushPendingSave() {
+                return .terminateNow
+            }
+            return confirmQuitDespiteSaveFailure(
+                message: "Your latest edits could not be written to disk. Quit anyway and discard unsaved changes?"
+            ) ? .terminateNow : .terminateCancel
         }
         var didReply = false
-        store.editorController.flushSave {
+        store.editorController.flushSave { [weak self] flushed in
             guard !didReply else { return }
             didReply = true
             let saved = store.flushPendingSave()
-            sender.reply(toApplicationShouldTerminate: saved)
+            if flushed && saved {
+                sender.reply(toApplicationShouldTerminate: true)
+            } else {
+                let allowQuit = self?.confirmQuitDespiteSaveFailure(
+                    message: "Your latest edits could not be saved before quitting. Quit anyway?"
+                ) ?? false
+                sender.reply(toApplicationShouldTerminate: allowQuit)
+            }
         }
-        Task { @MainActor in
+        Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(2))
             guard !didReply else { return }
             didReply = true
-            sender.reply(toApplicationShouldTerminate: false)
+            _ = store.flushPendingSave()
+            let allowQuit = self?.confirmQuitDespiteSaveFailure(
+                message: "The editor did not finish flushing pending edits in time. Quit anyway?"
+            ) ?? false
+            sender.reply(toApplicationShouldTerminate: allowQuit)
         }
         return .terminateLater
     }

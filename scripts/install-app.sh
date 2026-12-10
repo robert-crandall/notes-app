@@ -18,13 +18,6 @@ case "$DEST_APP" in
 esac
 DEST_DIR="$(dirname "$DEST_APP")"
 STAGING_APP="$DEST_DIR/.Notes.app.staging.$$"
-BUNDLE_ID="app.notes.markdown"
-if [ -f "$DEST_APP/Contents/Info.plist" ]; then
-  DETECTED_ID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$DEST_APP/Contents/Info.plist" 2>/dev/null || true)"
-  if [ -n "$DETECTED_ID" ]; then
-    BUNDLE_ID="$DETECTED_ID"
-  fi
-fi
 
 RELAUNCH=0
 for arg in "$@"; do
@@ -53,8 +46,8 @@ PROCESS_PATTERN="^$(printf '%s' "$DEST_APP/Contents/MacOS/NotesApp" | sed 's/[][
 WAS_RUNNING=0
 if pgrep -f "$PROCESS_PATTERN" >/dev/null 2>&1; then
   WAS_RUNNING=1
-  echo "==> Quitting running Notes.app..."
-  osascript -e 'ignoring application responses' -e "tell application id \"$BUNDLE_ID\" to quit" -e 'end ignoring' >/dev/null 2>&1 || true
+  echo "==> Quitting running $DEST_APP..."
+  osascript -e 'on run argv' -e 'ignoring application responses' -e 'tell application (POSIX file (item 1 of argv) as text) to quit' -e 'end ignoring' -e 'end run' "$DEST_APP" >/dev/null 2>&1 || true
   for _ in 1 2 3 4 5 6 7 8 9 10; do
     if ! pgrep -f "$PROCESS_PATTERN" >/dev/null 2>&1; then
       break

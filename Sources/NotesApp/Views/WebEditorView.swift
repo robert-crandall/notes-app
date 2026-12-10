@@ -164,14 +164,15 @@ final class EditorBridgeController {
         isReady && webView != nil
     }
 
-    func flushSave(completion: (@MainActor () -> Void)? = nil) {
+    func flushSave(completion: (@MainActor (Bool) -> Void)? = nil) {
         guard isReady, let webView else {
-            completion?()
+            completion?(true)
             return
         }
-        webView.evaluateJavaScript("window.notesBridge?.flushSave()") { _, _ in
+        webView.evaluateJavaScript("window.notesBridge?.flushSave()") { _, error in
+            let ok = (error == nil)
             Task { @MainActor in
-                completion?()
+                completion?(ok)
             }
         }
     }
