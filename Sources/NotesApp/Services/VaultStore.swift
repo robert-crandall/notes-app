@@ -651,6 +651,122 @@ final class VaultStore {
         }
     }
 
+    // MARK: - Delete Note (Move to Trash with 1-click Undo)
+
+    func deleteSelectedNote() {
+        guard let note = selectedNote else { return }
+        deleteNote(note)
+    }
+
+    func deleteNote(_ note: NoteItem) {
+        if vaultMode.isReadOnly {
+            promptSwitchToSandbox(reason: "Read-only mode: enable editing to delete notes.")
+            return
+        }
+        let vaultRoot = vaultMode.url
+
+        let performDelete: @MainActor () -> Void = { [weak self] in
+            guard let self,
+                  !self.vaultMode.isReadOnly,
+                  self.vaultMode.url.standardizedFileURL == vaultRoot.standardizedFileURL else { return }
+            guard self.flushPendingSave() else { return }
+
+            let srcURL = vaultRoot.appendingPathComponent(note.relativePath)
+            guard FileManager.default.fileExists(atPath: srcURL.path) else {
+                self.reloadVault()
+                return
+            }
+
+            do {
+                var trashedNSURL: NSURL?
+                try FileManager.default.trashItem(at: srcURL, resultingItemURL: &trashedNSURL)
+                let trashedURL = trashedNSURL as URL?
+                let wasSelected = (self.selectedNoteID == note.id)
+                self.reloadVault()
+                if wasSelected {
+                    if let next = self.recentNotes.first {
+                        self.selectNote(next)
+                    } else {
+                        self.selectedNoteID = nil
+                        self.editorText = ""
+                    }
+                }
+                if let trashedURL {
+                    self.showToast("Moved \"\(note.title)\" to Trash", undoLabel: "Undo") { [weak self] in
+                        self?.restoreDeletedNote(from: trashedURL, toOriginalRelativePath: note.relativePath, inVaultRoot: vaultRoot, title: note.title)
+                    }
+                } else {
+                    self.showToast("Moved \"\(note.title)\" to Trash")
+                }
+            } catch {
+                self.errorBanner = ErrorBanner(
+                    summary: "Delete failed for \"\(note.title)\"",
+                    details: "TRASH \(srcURL.path)\n\(error.localizedDescription)",
+                    retryAction: { [weak self] in
+                        guard let self,
+                              self.vaultMode.url.standardizedFileURL == vaultRoot.standardizedFileURL else { return }
+                        self.deleteNote(note)
+                    }
+                )
+            }
+        }
+
+        if editorController.canFlush {
+            editorController.flushSave { flushed in
+                guard flushed else { return }
+                performDelete()
+            }
+        } else {
+            performDelete()
+        }
+    }
+
+    private func restoreDeletedNote(from trashedURL: URL, toOriginalRelativePath relativePath: String, inVaultRoot vaultRoot: URL, title: String) {
+        guard !vaultMode.isReadOnly else {
+            promptSwitchToSandbox(reason: "Read-only mode: enable editing to restore notes.")
+            return
+        }
+        guard vaultMode.url.standardizedFileURL == vaultRoot.standardizedFileURL else {
+            showToast("Switch back to \(vaultRoot.lastPathComponent) to undo delete.")
+            return
+        }
+        let performRestore: @MainActor () -> Void = { [weak self] in
+            guard let self,
+                  !self.vaultMode.isReadOnly,
+                  self.vaultMode.url.standardizedFileURL == vaultRoot.standardizedFileURL else { return }
+            guard self.flushPendingSave() else { return }
+            let dstURL = self.uniqueURL(for: vaultRoot.appendingPathComponent(relativePath))
+            let restoredRel = dstURL.path.replacingOccurrences(of: vaultRoot.path + "/", with: "")
+            do {
+                try FileManager.default.createDirectory(
+                    at: dstURL.deletingLastPathComponent(),
+                    withIntermediateDirectories: true
+                )
+                try FileManager.default.moveItem(at: trashedURL, to: dstURL)
+                self.reloadVault()
+                if let restored = self.allNotes.first(where: { $0.id == restoredRel }) {
+                    self.selectNote(restored)
+                }
+                self.showToast("Restored \"\(title)\" from Trash")
+            } catch {
+                self.errorBanner = ErrorBanner(
+                    summary: "Restore from Trash failed for \"\(title)\"",
+                    details: "MOVE \(trashedURL.path) -> \(dstURL.path)\n\(error.localizedDescription)",
+                    retryAction: nil
+                )
+            }
+        }
+
+        if editorController.canFlush {
+            editorController.flushSave { flushed in
+                guard flushed else { return }
+                performRestore()
+            }
+        } else {
+            performRestore()
+        }
+    }
+
     private func uniqueURL(for url: URL) -> URL {
         let fm = FileManager.default
         if !fm.fileExists(atPath: url.path) { return url }

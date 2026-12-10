@@ -335,6 +335,12 @@ struct SidebarView: View {
             } label: {
                 Label("Archive Note", systemImage: "archivebox")
             }
+            Divider()
+            Button(role: .destructive) {
+                store.deleteNote(note)
+            } label: {
+                Label("Move to Trash", systemImage: "trash")
+            }
         }
     }
 
@@ -383,6 +389,19 @@ struct SidebarView: View {
             selected ? palette.selectionBg : Color.clear,
             in: RoundedRectangle(cornerRadius: Radius.control)
         )
+        .contextMenu {
+            Button {
+                store.unarchiveNote(note)
+            } label: {
+                Label("Restore from Archive", systemImage: "arrow.uturn.backward")
+            }
+            Divider()
+            Button(role: .destructive) {
+                store.deleteNote(note)
+            } label: {
+                Label("Move to Trash", systemImage: "trash")
+            }
+        }
     }
 
     private func emptyStrip(_ text: String) -> some View {
@@ -554,6 +573,12 @@ private struct FolderTreeRow: View {
                             store.archiveNote(note)
                         } label: {
                             Label("Archive Note", systemImage: "archivebox")
+                        }
+                        Divider()
+                        Button(role: .destructive) {
+                            store.deleteNote(note)
+                        } label: {
+                            Label("Move to Trash", systemImage: "trash")
                         }
                     }
                 }
