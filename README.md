@@ -20,9 +20,10 @@ make run
 # Launch against a writable sandbox clone in /tmp
 make run-sandbox
 
-# Build standalone macOS app bundle (build/Notes.app) or install to /Applications
+# Build standalone macOS app bundle (build/Notes.app) or refresh /Applications/Notes.app
 make app
 make install
+make reinstall  # Install and launch /Applications/Notes.app
 
 # Run editor round-trip tests and verify Swift build
 make test

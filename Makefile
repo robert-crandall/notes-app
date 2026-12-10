@@ -1,4 +1,4 @@
-.PHONY: build-editor test-editor build run run-sandbox run-live app install test clean
+.PHONY: build-editor test-editor build run run-sandbox run-live app install reinstall test clean
 
 build-editor:
 	cd editor && bun run typecheck && bun run build
@@ -23,10 +23,11 @@ run-live: build
 app:
 	bash scripts/build-app.sh
 
-install: app
-	rm -rf /Applications/Notes.app
-	cp -R build/Notes.app /Applications/Notes.app
-	@echo "Installed /Applications/Notes.app"
+install:
+	bash scripts/install-app.sh
+
+reinstall:
+	bash scripts/install-app.sh --relaunch
 
 test: test-editor
 	swift build
