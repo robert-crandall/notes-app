@@ -698,6 +698,7 @@ final class VaultStore {
     }
 
     func openVaultFolderPanel(writable: Bool = true) {
+        guard !isSwitchingVault else { return }
         let panel = NSOpenPanel()
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
@@ -706,35 +707,46 @@ final class VaultStore {
             ? "Choose a Markdown vault folder to open"
             : "Choose a Markdown vault folder to open (read-only)"
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        flushPendingSave()
-        UserDefaults.standard.set(url.path, forKey: "notesapp.vaultPath")
-        vaultMode = writable ? .liveWritable(url) : .liveReadOnly(url)
-        selectedNoteID = nil
-        reloadVault()
-        startWatchingVault()
-        showToast("Opened \(url.lastPathComponent)\(writable ? "" : " (Read-Only)")")
+        editorController.flushSave { [weak self] _ in
+            guard let self, self.flushPendingSave() else { return }
+            if writable {
+                UserDefaults.standard.set(url.path, forKey: "notesapp.vaultPath")
+            }
+            self.vaultMode = writable ? .liveWritable(url) : .liveReadOnly(url)
+            self.selectedNoteID = nil
+            self.reloadVault()
+            self.startWatchingVault()
+            self.showToast("Opened \(url.lastPathComponent)\(writable ? "" : " (Read-Only)")")
+        }
     }
 
     func switchToLiveWritable() {
-        flushPendingSave()
-        let currentSelection = selectedNoteID
-        let targetURL = vaultMode.isSandbox ? Self.defaultLiveVaultURL : vaultMode.url
-        vaultMode = .liveWritable(targetURL)
-        selectedNoteID = currentSelection
-        reloadVault()
-        startWatchingVault()
-        showToast("Switched to Live Vault (Writable)")
+        switchLiveMode(readOnly: false)
     }
 
     func switchToLiveReadOnly() {
-        flushPendingSave()
-        let currentSelection = selectedNoteID
+        switchLiveMode(readOnly: true)
+    }
+
+    private func switchLiveMode(readOnly: Bool) {
+        guard !isSwitchingVault else { return }
         let targetURL = vaultMode.isSandbox ? Self.defaultLiveVaultURL : vaultMode.url
-        vaultMode = .liveReadOnly(targetURL)
-        selectedNoteID = currentSelection
-        reloadVault()
-        startWatchingVault()
-        showToast("Switched to Live Vault (Read-Only)")
+        let targetMode: VaultMode = readOnly ? .liveReadOnly(targetURL) : .liveWritable(targetURL)
+        guard vaultMode != targetMode else { return }
+
+        editorController.flushSave { [weak self] _ in
+            guard let self, !self.isSwitchingVault else { return }
+            guard self.flushPendingSave() else { return }
+            let currentSelection = self.selectedNoteID
+            let sameDirectory = self.vaultMode.url.standardizedFileURL == targetURL.standardizedFileURL
+            self.vaultMode = targetMode
+            if !sameDirectory {
+                self.selectedNoteID = currentSelection
+                self.reloadVault()
+                self.startWatchingVault()
+            }
+            self.showToast(readOnly ? "Switched to Live Vault (Read-Only)" : "Switched to Live Vault (Writable)")
+        }
     }
 
     private func promptSwitchToSandbox(reason: String) {

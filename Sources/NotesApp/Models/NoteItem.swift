@@ -179,4 +179,12 @@ enum VaultMode: Equatable {
         case .sandboxWritable: return "Sandbox"
         }
     }
+
+    var modeDescription: String {
+        switch self {
+        case .liveWritable: return "Live · Writable"
+        case .liveReadOnly: return "Live · Read-Only"
+        case .sandboxWritable: return "Sandbox · Writable"
+        }
+    }
 }

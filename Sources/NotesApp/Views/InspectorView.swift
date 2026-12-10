@@ -179,7 +179,7 @@ struct InspectorView: View {
                         infoRow("Lines", value: "\(store.liveLineCount)")
                         infoRow("Size", value: ByteCountFormatter.string(fromByteCount: note.byteSize, countStyle: .file))
                         infoRow("Modified", value: note.modifiedAt.formatted(date: .abbreviated, time: .shortened))
-                        infoRow("Mode", value: store.vaultMode.badgeTitle)
+                        infoRow("Mode", value: store.vaultMode.modeDescription)
                     }
                 } else {
                     Text("No note selected.")

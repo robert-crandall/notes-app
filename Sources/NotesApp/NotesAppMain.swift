@@ -208,9 +208,9 @@ struct NotesAppMain: App {
         if args.contains("--sandbox") {
             let dest = VaultStore.defaultSandboxURL
             if FileManager.default.fileExists(atPath: dest.path) {
-                return .sandboxWritable(dest)
+                return readOnly ? .liveReadOnly(dest) : .sandboxWritable(dest)
             }
-            return readOnly ? .liveReadOnly(VaultStore.defaultLiveVaultURL) : .liveWritable(VaultStore.defaultLiveVaultURL)
+            return .liveReadOnly(VaultStore.defaultLiveVaultURL)
         }
         if let vaultIdx = args.firstIndex(of: "--vault"), args.indices.contains(vaultIdx + 1) {
             let url = URL(fileURLWithPath: args[vaultIdx + 1])
