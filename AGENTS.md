@@ -15,4 +15,4 @@
 ## Validation & Auto-Install
 
 - Run `make test` to verify editor round-trip tests (`bun test ./src`) and the Swift build.
-- **Auto-install on every shipped version:** Whenever you build a new version of the app or merge a PR on macOS, run `make install` from the updated `main` checkout so `/Applications/Notes.app` is refreshed automatically (it builds the release bundle, gracefully quits a running `Notes.app`, replaces `/Applications/Notes.app`, and relaunches if it was running).
+- **Auto-install on every merged release:** Whenever you merge a PR into `main` on macOS, run `make install` from the updated `main` checkout so `/Applications/Notes.app` is refreshed automatically (it builds and stages the release bundle, gracefully quits a running `Notes.app` after flushing pending saves, swaps `/Applications/Notes.app`, and relaunches if it was running).

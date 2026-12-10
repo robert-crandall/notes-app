@@ -1,13 +1,37 @@
 import SwiftUI
 import AppKit
 
+@MainActor
+final class NotesAppDelegate: NSObject, NSApplicationDelegate {
+    weak var store: VaultStore?
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let store else { return .terminateNow }
+        var didReply = false
+        let finish: @MainActor () -> Void = {
+            guard !didReply else { return }
+            didReply = true
+            store.flushPendingSave()
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        store.editorController.flushSave(completion: finish)
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(500))
+            finish()
+        }
+        return .terminateLater
+    }
+}
+
 @main
 struct NotesAppMain: App {
+    @NSApplicationDelegateAdaptor(NotesAppDelegate.self) private var appDelegate
     @State private var store: VaultStore
 
     init() {
         let initialMode = Self.parseCommandLineArgs()
-        _store = State(initialValue: VaultStore(initialMode: initialMode))
+        let vaultStore = VaultStore(initialMode: initialMode)
+        _store = State(initialValue: vaultStore)
         NSApplication.shared.setActivationPolicy(.regular)
         NSApplication.shared.activate(ignoringOtherApps: true)
     }
@@ -16,6 +40,9 @@ struct NotesAppMain: App {
         WindowGroup("Notes") {
             ContentView(store: store)
                 .frame(minWidth: 960, minHeight: 640)
+                .onAppear {
+                    appDelegate.store = store
+                }
         }
         .windowStyle(.titleBar)
         .defaultSize(width: 1280, height: 840)
