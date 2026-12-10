@@ -403,16 +403,18 @@ final class VaultStore {
         }
     }
 
-    func flushPendingSave() {
+    @discardableResult
+    func flushPendingSave() -> Bool {
         saveTask?.cancel()
         saveTask = nil
         guard !vaultMode.isReadOnly,
               let note = selectedNote,
-              editorText != note.content else { return }
-        persistText(editorText, forNoteID: note.id)
+              editorText != note.content else { return true }
+        return persistText(editorText, forNoteID: note.id)
     }
 
-    private func persistText(_ text: String, forNoteID noteID: String) {
+    @discardableResult
+    private func persistText(_ text: String, forNoteID noteID: String) -> Bool {
         let fileURL = vaultMode.url.appendingPathComponent(noteID)
         do {
             lastInternalWriteAt = Date()
@@ -442,6 +444,7 @@ final class VaultStore {
             if showInspector && inspectorTab == .history {
                 refreshSelectedNoteHistory()
             }
+            return true
         } catch {
             errorBanner = ErrorBanner(
                 summary: "Failed to save note",
@@ -450,6 +453,7 @@ final class VaultStore {
                     self?.persistText(text, forNoteID: noteID)
                 }
             )
+            return false
         }
     }
 

@@ -1,13 +1,67 @@
 import SwiftUI
 import AppKit
 
+@MainActor
+final class NotesAppDelegate: NSObject, NSApplicationDelegate {
+    weak var store: VaultStore?
+
+    private func confirmQuitDespiteSaveFailure(message: String) -> Bool {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Could not save latest changes"
+        alert.informativeText = message
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Quit Anyway")
+        return alert.runModal() == .alertSecondButtonReturn
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let store else { return .terminateNow }
+        guard store.editorController.canFlush else {
+            if store.flushPendingSave() {
+                return .terminateNow
+            }
+            return confirmQuitDespiteSaveFailure(
+                message: "Your latest edits could not be written to disk. Quit anyway and discard unsaved changes?"
+            ) ? .terminateNow : .terminateCancel
+        }
+        var didReply = false
+        store.editorController.flushSave { [weak self] flushed in
+            guard !didReply else { return }
+            didReply = true
+            let saved = store.flushPendingSave()
+            if flushed && saved {
+                sender.reply(toApplicationShouldTerminate: true)
+            } else {
+                let allowQuit = self?.confirmQuitDespiteSaveFailure(
+                    message: "Your latest edits could not be saved before quitting. Quit anyway?"
+                ) ?? false
+                sender.reply(toApplicationShouldTerminate: allowQuit)
+            }
+        }
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            guard !didReply else { return }
+            didReply = true
+            _ = store.flushPendingSave()
+            let allowQuit = self?.confirmQuitDespiteSaveFailure(
+                message: "The editor did not finish flushing pending edits in time. Quit anyway?"
+            ) ?? false
+            sender.reply(toApplicationShouldTerminate: allowQuit)
+        }
+        return .terminateLater
+    }
+}
+
 @main
 struct NotesAppMain: App {
+    @NSApplicationDelegateAdaptor(NotesAppDelegate.self) private var appDelegate
     @State private var store: VaultStore
 
     init() {
         let initialMode = Self.parseCommandLineArgs()
-        _store = State(initialValue: VaultStore(initialMode: initialMode))
+        let vaultStore = VaultStore(initialMode: initialMode)
+        _store = State(initialValue: vaultStore)
         NSApplication.shared.setActivationPolicy(.regular)
         NSApplication.shared.activate(ignoringOtherApps: true)
     }
@@ -16,6 +70,9 @@ struct NotesAppMain: App {
         WindowGroup("Notes") {
             ContentView(store: store)
                 .frame(minWidth: 960, minHeight: 640)
+                .onAppear {
+                    appDelegate.store = store
+                }
         }
         .windowStyle(.titleBar)
         .defaultSize(width: 1280, height: 840)
