@@ -49,6 +49,8 @@ struct FolderReverseResult: Sendable, Equatable {
     let restoredCount: Int
     let skippedMissingCount: Int
     let renamedConflictCount: Int
+    /// Maps each original pre-move path (`from`) to the path where Undo placed it (`to`).
+    let restoredEntries: [FolderMoveLedger.Entry]
 }
 
 enum FolderMover {
@@ -272,6 +274,7 @@ enum FolderMover {
         var restoredCount = 0
         var skippedMissingCount = 0
         var renamedConflictCount = 0
+        var restoredEntries: [FolderMoveLedger.Entry] = []
 
         // 2. Replay moved entries in reverse order.
         for entry in ledger.movedEntries.reversed() {
@@ -287,16 +290,26 @@ enum FolderMover {
             if !itemExists(at: entry.from) {
                 try fm.moveItem(at: entry.to, to: entry.from)
                 restoredCount += 1
+                restoredEntries.append(.init(from: entry.from, to: entry.from))
             } else if isRealDirectory(at: entry.to) && isRealDirectory(at: entry.from) {
                 let mergeLedger = try mergeMove(from: entry.to, to: entry.from, inside: canonicalVault)
                 restoredCount += 1
                 renamedConflictCount += mergeLedger.renamedFileCount
+                let toPrefix = entry.to.path.hasSuffix("/") ? entry.to.path : entry.to.path + "/"
+                for moved in mergeLedger.movedEntries {
+                    if moved.from.path.hasPrefix(toPrefix) {
+                        let relSuffix = String(moved.from.path.dropFirst(toPrefix.count))
+                        let originalLocation = entry.from.appendingPathComponent(relSuffix)
+                        restoredEntries.append(.init(from: originalLocation, to: moved.to))
+                    }
+                }
             } else if !isRealDirectory(at: entry.to) && !isRealDirectory(at: entry.from) &&
                         entry.to.pathExtension.lowercased() == "md" {
                 let safeDest = uniqueURL(for: entry.from, isDirectory: false)
                 try fm.moveItem(at: entry.to, to: safeDest)
                 restoredCount += 1
                 renamedConflictCount += 1
+                restoredEntries.append(.init(from: entry.from, to: safeDest))
             } else {
                 throw FolderMoveError.undoConflict(relativeDisplayPath(of: entry.from, vaultRoot: canonicalVault))
             }
@@ -308,7 +321,8 @@ enum FolderMover {
         return FolderReverseResult(
             restoredCount: restoredCount,
             skippedMissingCount: skippedMissingCount,
-            renamedConflictCount: renamedConflictCount
+            renamedConflictCount: renamedConflictCount,
+            restoredEntries: restoredEntries
         )
     }
 

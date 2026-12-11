@@ -92,7 +92,7 @@ final class VaultStore {
     private var toastDismissTask: Task<Void, Never>?
     private var historyTask: Task<Void, Never>?
     private var activeEditorToggleToken: UUID?
-    private var failedSaveNoteIDs: Set<String> = []
+    private var failedSaveDrafts: [String: String] = [:]
 
     private nonisolated static func defaultTrashItem(at url: URL) throws -> URL? {
         var trashedNSURL: NSURL?
@@ -305,6 +305,8 @@ final class VaultStore {
         }
 
         allNotes = loaded.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
+        let validNoteIDs = Set(allNotes.map(\.id))
+        failedSaveDrafts = failedSaveDrafts.filter { validNoteIDs.contains($0.key) }
         archivedNotes = allNotes.filter(\.isArchived)
             .sorted { $0.modifiedAt > $1.modifiedAt }
         recentNotes = Array(
@@ -598,7 +600,7 @@ final class VaultStore {
         do {
             lastInternalWriteAt = Date()
             try text.write(to: fileURL, atomically: true, encoding: .utf8)
-            failedSaveNoteIDs.remove(noteID)
+            failedSaveDrafts.removeValue(forKey: noteID)
             if let idx = allNotes.firstIndex(where: { $0.id == noteID }) {
                 let old = allNotes[idx]
                 let updated = NoteItem(
@@ -627,7 +629,7 @@ final class VaultStore {
             }
             return true
         } catch {
-            failedSaveNoteIDs.insert(noteID)
+            failedSaveDrafts[noteID] = text
             errorBanner = ErrorBanner(
                 summary: "Failed to save note",
                 details: "WRITE \(fileURL.path)\n\(error.localizedDescription)",
@@ -740,14 +742,52 @@ final class VaultStore {
         operationName: String,
         action: @escaping @MainActor () -> Void
     ) {
+        let retryWholeOperation: @MainActor () -> Void = { [weak self] in
+            guard let self,
+                  self.vaultURL.standardizedFileURL == vaultRoot.standardizedFileURL else { return }
+            self.withFlushedEdits(inVaultRoot: vaultRoot, operationName: operationName, action: action)
+        }
+
         let runGuarded: @MainActor () -> Void = { [weak self] in
             guard let self else { return }
             guard !self.isSwitchingVault,
                   self.vaultURL.standardizedFileURL == vaultRoot.standardizedFileURL else {
                 return
             }
-            guard self.failedSaveNoteIDs.isEmpty else { return }
-            guard self.flushPendingSave() else { return }
+            if !self.flushPendingSave() {
+                if let existing = self.errorBanner {
+                    self.errorBanner = ErrorBanner(
+                        summary: existing.summary,
+                        details: existing.details,
+                        retryAction: retryWholeOperation
+                    )
+                }
+                return
+            }
+            let validIDs = Set(self.allNotes.map(\.id))
+            self.failedSaveDrafts = self.failedSaveDrafts.filter { validIDs.contains($0.key) }
+            guard self.failedSaveDrafts.isEmpty else {
+                let pendingDrafts = self.failedSaveDrafts
+                let failedPaths = pendingDrafts.keys.sorted().joined(separator: ", ")
+                self.errorBanner = ErrorBanner(
+                    summary: "Could not start \(operationName): earlier edits failed to save",
+                    details: "Unsaved changes for \(failedPaths) could not be written to disk. No files were moved.",
+                    retryAction: { [weak self] in
+                        guard let self,
+                              self.vaultURL.standardizedFileURL == vaultRoot.standardizedFileURL else { return }
+                        var allSaved = true
+                        for (id, draft) in pendingDrafts {
+                            if !self.persistText(draft, forNoteID: id) {
+                                allSaved = false
+                            }
+                        }
+                        if allSaved {
+                            retryWholeOperation()
+                        }
+                    }
+                )
+                return
+            }
             action()
         }
 
@@ -787,7 +827,7 @@ final class VaultStore {
             self?.errorBanner = ErrorBanner(
                 summary: "Timed out saving pending edits before \(operationName)",
                 details: "The editor did not finish flushing unsaved changes in time. No files were moved.",
-                retryAction: nil
+                retryAction: retryWholeOperation
             )
         }
 
@@ -804,7 +844,7 @@ final class VaultStore {
                 self?.errorBanner = ErrorBanner(
                     summary: "Could not save pending edits before \(operationName)",
                     details: "The editor failed to flush unsaved changes. No files were moved.",
-                    retryAction: nil
+                    retryAction: retryWholeOperation
                 )
                 return
             }
@@ -1038,15 +1078,14 @@ final class VaultStore {
     }
 
     private func mappedRelativePath(
-        for originalRelPath: String,
-        via ledger: FolderMoveLedger,
+        for originalURL: URL,
+        via entries: [FolderMoveLedger.Entry],
         in vaultRoot: URL
     ) -> String? {
         let canonicalVault = vaultRoot.standardizedFileURL.resolvingSymlinksInPath()
         let vaultPrefix = canonicalVault.path.hasSuffix("/") ? canonicalVault.path : canonicalVault.path + "/"
-        let originalURL = canonicalVault.appendingPathComponent(originalRelPath)
 
-        for entry in ledger.movedEntries {
+        for entry in entries {
             let fromPath = entry.from.path
             let toPath = entry.to.path
             if originalURL.path == fromPath {
@@ -1062,6 +1101,16 @@ final class VaultStore {
             }
         }
         return nil
+    }
+
+    private func mappedRelativePath(
+        for originalRelPath: String,
+        via ledger: FolderMoveLedger,
+        in vaultRoot: URL
+    ) -> String? {
+        let canonicalVault = vaultRoot.standardizedFileURL.resolvingSymlinksInPath()
+        let originalURL = canonicalVault.appendingPathComponent(originalRelPath)
+        return mappedRelativePath(for: originalURL, via: ledger.movedEntries, in: vaultRoot)
     }
 
     func archiveFolder(_ folderID: String) {
@@ -1263,10 +1312,15 @@ final class VaultStore {
                 self.lastInternalWriteAt = Date()
 
                 self.reloadVault()
+                let resolvedNoteID: String? = reopenNoteID.map { id in
+                    let canonicalVault = vaultRoot.standardizedFileURL.resolvingSymlinksInPath()
+                    let originalURL = canonicalVault.appendingPathComponent(id)
+                    return self.mappedRelativePath(for: originalURL, via: result.restoredEntries, in: vaultRoot) ?? id
+                }
                 self.restoreFolderAndNoteSelectionAfterUndo(
                     restoredFolderID: restoredFolderID,
                     selectFolderAfter: selectFolderAfter,
-                    reopenNoteID: reopenNoteID
+                    reopenNoteID: resolvedNoteID
                 )
 
                 var details: [String] = []
@@ -1397,10 +1451,17 @@ final class VaultStore {
                 self.lastInternalWriteAt = Date()
 
                 self.reloadVault()
+                let resolvedNoteID: String? = reopenNoteID.map { id in
+                    let folderPrefix = folderID + "/"
+                    guard id.hasPrefix(folderPrefix) else { return id }
+                    let relativeInsideFolder = String(id.dropFirst(folderPrefix.count))
+                    let trashedNoteURL = trashedURL.standardizedFileURL.appendingPathComponent(relativeInsideFolder)
+                    return self.mappedRelativePath(for: trashedNoteURL, via: ledger.movedEntries, in: vaultRoot) ?? id
+                }
                 self.restoreFolderAndNoteSelectionAfterUndo(
                     restoredFolderID: folderID,
                     selectFolderAfter: selectFolderAfter,
-                    reopenNoteID: reopenNoteID
+                    reopenNoteID: resolvedNoteID
                 )
                 let renamedSuffix = ledger.renamedFileCount > 0
                     ? " (\(ledger.renamedFileCount) renamed to avoid conflicts)"
@@ -1410,7 +1471,18 @@ final class VaultStore {
                 self.errorBanner = ErrorBanner(
                     summary: "Restore from Trash failed for folder \"\(name)\"",
                     details: "MOVE \(trashedURL.path) -> \(folderID)\n\(error.localizedDescription)",
-                    retryAction: nil
+                    retryAction: { [weak self] in
+                        guard let self,
+                              self.vaultURL.standardizedFileURL == vaultRoot.standardizedFileURL else { return }
+                        self.restoreDeletedFolder(
+                            from: trashedURL,
+                            toOriginalRelativePath: folderID,
+                            inVaultRoot: vaultRoot,
+                            name: name,
+                            selectFolderAfter: selectFolderAfter,
+                            reopenNoteID: reopenNoteID
+                        )
+                    }
                 )
             }
         }
@@ -1437,7 +1509,7 @@ final class VaultStore {
             guard self.flushPendingSave() else { return }
             self.defaults.set(url.path, forKey: "notesapp.vaultPath")
             self.vaultURL = url
-            self.failedSaveNoteIDs.removeAll()
+            self.failedSaveDrafts.removeAll()
             self.selectedNoteID = nil
             self.selectedFolderPath = nil
             self.reloadVault()

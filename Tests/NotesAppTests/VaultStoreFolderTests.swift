@@ -321,15 +321,48 @@ final class VaultStoreFolderTests: XCTestCase {
         store.handleWebEditorContentChanged(path: noteA.id, markdown: "# A\nFailed edit\n", headings: [], wordCount: 3, lineCount: 2)
         XCTAssertNotNil(store.errorBanner)
 
-        // Switching to note B while A is still unwritable must keep A's failed save tracked.
+        // Switching to note B and dismissing the banner must still block archiving with a new retryable banner.
         store.selectNote(noteB)
+        store.errorBanner = nil
 
-        // Restore write permission so archiveFolder would succeed if failedSaveNoteIDs did not guard it.
+        // Restore write permission so retry can persist A.md and complete the archive.
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: alphaDir.path)
 
         store.archiveFolder("Projects/Alpha")
         XCTAssertTrue(FolderMover.itemExists(at: fileA))
         XCTAssertFalse(FolderMover.itemExists(at: vaultRoot.appendingPathComponent("_archive/Projects/Alpha")))
+        let retry = try XCTUnwrap(store.errorBanner?.retryAction)
+
+        retry()
+        let archivedA = vaultRoot.appendingPathComponent("_archive/Projects/Alpha/A.md")
+        XCTAssertEqual(try String(contentsOf: archivedA, encoding: .utf8), "# A\nFailed edit\n")
+    }
+
+    func testUndoReopensRenamedOriginalNoteWhenOriginalPathWasRecreated() throws {
+        try writeNote("Projects/Alpha/Plan.md", content: "# Original Plan\n")
+        try writeNote("Inbox/Other.md", content: "# Other\n")
+
+        let store = makeStore()
+        let plan = try XCTUnwrap(store.allNotes.first(where: { $0.id == "Projects/Alpha/Plan.md" }))
+        store.selectNote(plan)
+
+        store.archiveFolder("Projects/Alpha")
+        let undo = try XCTUnwrap(store.toast?.undoAction)
+
+        // Recreate Plan.md with different content before clicking Undo.
+        try writeNote("Projects/Alpha/Plan.md", content: "# Replacement Plan\n")
+        undo()
+
+        // Both files survive and the editor reopens the recovered original ("Plan 2.md"), not the replacement.
+        XCTAssertEqual(store.selectedNoteID, "Projects/Alpha/Plan 2.md")
+        XCTAssertEqual(
+            try String(contentsOf: vaultRoot.appendingPathComponent("Projects/Alpha/Plan.md"), encoding: .utf8),
+            "# Replacement Plan\n"
+        )
+        XCTAssertEqual(
+            try String(contentsOf: vaultRoot.appendingPathComponent("Projects/Alpha/Plan 2.md"), encoding: .utf8),
+            "# Original Plan\n"
+        )
     }
 
     func testThreePaneParentFolderStaysSelectedWhenArchivingSubfolder() throws {

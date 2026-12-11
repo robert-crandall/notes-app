@@ -153,28 +153,6 @@ struct NoteListPaneView: View {
                 .font(.system(size: 11, design: .monospaced))
                 .foregroundStyle(palette.inkMuted)
 
-            if let selectedFolder = store.selectedFolderPath,
-               store.sidebarSection == .notes || store.sidebarSection == .archive {
-                Menu {
-                    FolderActionsMenuContent(
-                        folderID: selectedFolder,
-                        isArchived: selectedFolder.hasPrefix("_archive/"),
-                        store: store
-                    )
-                } label: {
-                    Image(systemName: "ellipsis.circle")
-                        .font(.system(size: 13))
-                        .foregroundStyle(palette.inkSecondary)
-                        .frame(width: 36, height: 36)
-                        .contentShape(Rectangle())
-                }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .fixedSize()
-                .help("Folder actions for \(paneTitle)")
-                .accessibilityLabel("Folder actions for \(paneTitle)")
-            }
-
             Spacer(minLength: 4)
 
             Button {
