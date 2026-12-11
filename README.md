@@ -22,7 +22,7 @@ make app
 make install
 make reinstall  # Install and launch /Applications/Slate.app
 
-# Run editor round-trip tests and verify Swift build
+# Run editor round-trip tests, Swift build, and Swift unit tests
 make test
 ```
 

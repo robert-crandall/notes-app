@@ -563,32 +563,35 @@ private struct FolderTreeRow: View {
     }
 
     private var trailingBadgeOrMenu: some View {
-        ZStack {
-            if isHoveringHeader || isSelectedFolder {
-                Menu {
-                    FolderActionsMenuContent(
-                        folderID: folder.id,
-                        isArchived: folder.isArchived,
-                        store: store
-                    )
-                } label: {
-                    Image(systemName: "ellipsis")
-                        .font(.system(size: 12.5, weight: .medium))
-                        .foregroundStyle(isSelectedFolder ? palette.inkPrimary : palette.inkSecondary)
-                        .frame(width: 36, height: 36)
-                        .contentShape(Rectangle())
-                }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
+        let showMenuIcon = isHoveringHeader || isSelectedFolder
+        return ZStack {
+            Text("\(folder.totalNoteCount)")
+                .font(.system(size: 11, design: .monospaced))
+                .foregroundStyle(palette.inkMuted)
                 .frame(width: 36, height: 36)
-                .help("Folder actions for \(folder.name)")
-                .accessibilityLabel("Folder actions for \(folder.name)")
-            } else {
-                Text("\(folder.totalNoteCount)")
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(palette.inkMuted)
+                .opacity(showMenuIcon ? 0 : 1)
+                .allowsHitTesting(false)
+
+            // Keep Menu permanently mounted so moving the pointer into the popup never unmounts it.
+            Menu {
+                FolderActionsMenuContent(
+                    folderID: folder.id,
+                    isArchived: folder.isArchived,
+                    store: store
+                )
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(isSelectedFolder ? palette.inkPrimary : palette.inkSecondary)
                     .frame(width: 36, height: 36)
+                    .contentShape(Rectangle())
             }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .frame(width: 36, height: 36)
+            .opacity(showMenuIcon ? 1 : 0)
+            .help("Folder actions for \(folder.name)")
+            .accessibilityLabel("Folder actions for \(folder.name)")
         }
         .frame(width: 36, height: 36)
     }

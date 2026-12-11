@@ -1,8 +1,10 @@
 import Foundation
+import Darwin
 
 enum FolderMoveError: LocalizedError, Equatable {
     case invalidPath(String)
     case unsafeSymlinkAncestor(String)
+    case archiveCaseConflict(String)
     case overlappingPaths
     case sourceNotDirectory(String)
     case conflictingAttachment(String)
@@ -15,6 +17,8 @@ enum FolderMoveError: LocalizedError, Equatable {
             return "Invalid folder path: \(path)"
         case .unsafeSymlinkAncestor(let path):
             return "Refusing to traverse symlinked directory: \(path)"
+        case .archiveCaseConflict(let actualName):
+            return "Vault contains \"\(actualName)\" with different casing than \"_archive\". Rename it to \"_archive\" before archiving folders."
         case .overlappingPaths:
             return "Source and destination folders overlap."
         case .sourceNotDirectory(let path):
@@ -72,7 +76,7 @@ enum FolderMover {
         if ignoredTopLevel.contains(first) {
             throw FolderMoveError.invalidPath(relativePath)
         }
-        if relativePath == "_archive" {
+        if relativePath.lowercased() == "_archive" {
             throw FolderMoveError.invalidPath(relativePath)
         }
         if let expectingArchived {
@@ -80,14 +84,25 @@ enum FolderMover {
                 guard first == "_archive", components.count >= 2 else {
                     throw FolderMoveError.invalidPath(relativePath)
                 }
+                try verifyArchiveRootCasing(in: vaultRoot)
             } else {
-                guard first != "_archive" else {
+                guard first.lowercased() != "_archive" else {
                     throw FolderMoveError.invalidPath(relativePath)
                 }
             }
         }
 
         return try validateRelativeComponents(components, inside: vaultRoot, allowSymlinkLeaf: false)
+    }
+
+    private static func verifyArchiveRootCasing(in vaultRoot: URL) throws {
+        let canonicalVault = canonicalVaultRoot(vaultRoot)
+        guard let entries = try? FileManager.default.contentsOfDirectory(atPath: canonicalVault.path) else {
+            return
+        }
+        if let mismatched = entries.first(where: { $0.lowercased() == "_archive" && $0 != "_archive" }) {
+            throw FolderMoveError.archiveCaseConflict(mismatched)
+        }
     }
 
     /// Validates that an arbitrary URL stays within `vaultRoot` and traverses no symlinked existing directories.
@@ -146,8 +161,8 @@ enum FolderMover {
         inside vaultRoot: URL
     ) throws -> FolderMoveLedger {
         let canonicalVault = canonicalVaultRoot(vaultRoot)
-        let src = try validateExistingAncestors(of: rawSrc, inside: canonicalVault, allowSymlinkLeaf: false)
-        let dst = try validateExistingAncestors(of: rawDst, inside: canonicalVault, allowSymlinkLeaf: false)
+        let src = try validateExistingAncestors(of: rawSrc, inside: vaultRoot, allowSymlinkLeaf: false)
+        let dst = try validateExistingAncestors(of: rawDst, inside: vaultRoot, allowSymlinkLeaf: false)
 
         guard isRealDirectory(at: src) else {
             throw FolderMoveError.sourceNotDirectory(relativeDisplayPath(of: src, vaultRoot: canonicalVault))
@@ -168,7 +183,7 @@ enum FolderMover {
     ) throws -> FolderMoveLedger {
         let canonicalVault = canonicalVaultRoot(vaultRoot)
         let src = externalSrc.standardizedFileURL
-        let dst = try validateExistingAncestors(of: rawDst, inside: canonicalVault, allowSymlinkLeaf: false)
+        let dst = try validateExistingAncestors(of: rawDst, inside: vaultRoot, allowSymlinkLeaf: false)
 
         guard isRealDirectory(at: src) else {
             throw FolderMoveError.sourceNotDirectory(src.lastPathComponent)
@@ -225,11 +240,14 @@ enum FolderMover {
 
         // Validate destination ancestors before mutating anything.
         for dir in ledger.removedSourceDirectories {
-            _ = try validateExistingAncestors(of: dir, inside: canonicalVault, allowSymlinkLeaf: false)
+            let validated = try validateExistingAncestors(of: dir, inside: vaultRoot, allowSymlinkLeaf: false)
+            if itemExists(at: validated) && !isRealDirectory(at: validated) {
+                throw FolderMoveError.undoConflict(relativeDisplayPath(of: validated, vaultRoot: canonicalVault))
+            }
         }
         for entry in ledger.movedEntries {
-            _ = try validateExistingAncestors(of: entry.from, inside: canonicalVault, allowSymlinkLeaf: true)
-            _ = try validateExistingAncestors(of: entry.to, inside: canonicalVault, allowSymlinkLeaf: true)
+            _ = try validateExistingAncestors(of: entry.from, inside: vaultRoot, allowSymlinkLeaf: true)
+            _ = try validateExistingAncestors(of: entry.to, inside: vaultRoot, allowSymlinkLeaf: true)
         }
 
         // Pre-flight non-overwritable collisions so partial reverse is avoided where detectable.
@@ -351,6 +369,11 @@ enum FolderMover {
                     // Symlink leaf is allowed (e.g. moved as a symlink during reverse); do not resolve it.
                     continue
                 }
+                if !isLeaf && !isRealDirectory(at: current) {
+                    throw FolderMoveError.typeConflict(
+                        relativeDisplayPath(of: current, vaultRoot: canonicalVault)
+                    )
+                }
                 let resolved = current.resolvingSymlinksInPath()
                 guard resolved.path.hasPrefix(vaultPrefix) else {
                     throw FolderMoveError.unsafeSymlinkAncestor(
@@ -390,8 +413,13 @@ enum FolderMover {
         var cursor = parent
         while cursor.path != canonicalVault.path && cursor.path.hasPrefix(canonicalVault.path + "/") {
             if itemExists(at: cursor) {
-                if isSymbolicLink(at: cursor) || !isRealDirectory(at: cursor) {
+                if isSymbolicLink(at: cursor) {
                     throw FolderMoveError.unsafeSymlinkAncestor(
+                        relativeDisplayPath(of: cursor, vaultRoot: canonicalVault)
+                    )
+                }
+                if !isRealDirectory(at: cursor) {
+                    throw FolderMoveError.typeConflict(
                         relativeDisplayPath(of: cursor, vaultRoot: canonicalVault)
                     )
                 }
@@ -407,6 +435,44 @@ enum FolderMover {
         }
     }
 
+    private enum MergeChildAction {
+        case moveDirectly
+        case recurseIntoDirectory
+        case dropSourceDSStore
+        case moveMarkdownUnique
+    }
+
+    private static func classifyMergeChild(
+        name: String,
+        srcChild: URL,
+        dstChild: URL,
+        vaultRoot: URL
+    ) throws -> MergeChildAction {
+        guard itemExists(at: dstChild) else { return .moveDirectly }
+
+        if isSymbolicLink(at: dstChild) {
+            throw FolderMoveError.unsafeSymlinkAncestor(relativeDisplayPath(of: dstChild, vaultRoot: vaultRoot))
+        }
+
+        let srcIsDir = isRealDirectory(at: srcChild)
+        let dstIsDir = isRealDirectory(at: dstChild)
+
+        if srcIsDir && dstIsDir {
+            return .recurseIntoDirectory
+        }
+        if srcIsDir != dstIsDir {
+            throw FolderMoveError.typeConflict(relativeDisplayPath(of: dstChild, vaultRoot: vaultRoot))
+        }
+        if name == ".DS_Store" {
+            return .dropSourceDSStore
+        }
+        if !isSymbolicLink(at: srcChild) && srcChild.pathExtension.lowercased() == "md" {
+            return .moveMarkdownUnique
+        }
+        // Colliding non-.md attachment or symlink: renaming would silently break relative note links.
+        throw FolderMoveError.conflictingAttachment(relativeDisplayPath(of: dstChild, vaultRoot: vaultRoot))
+    }
+
     private static func preflightMerge(
         from src: URL,
         to dst: URL,
@@ -417,27 +483,11 @@ enum FolderMover {
         for name in children {
             let srcChild = src.appendingPathComponent(name)
             let dstChild = dst.appendingPathComponent(name)
-
-            guard itemExists(at: dstChild) else { continue }
-
-            let srcIsDir = isRealDirectory(at: srcChild)
-            let dstIsDir = isRealDirectory(at: dstChild)
-
-            if isSymbolicLink(at: dstChild) {
-                throw FolderMoveError.unsafeSymlinkAncestor(relativeDisplayPath(of: dstChild, vaultRoot: vaultRoot))
-            }
-
-            if srcIsDir && dstIsDir {
+            switch try classifyMergeChild(name: name, srcChild: srcChild, dstChild: dstChild, vaultRoot: vaultRoot) {
+            case .recurseIntoDirectory:
                 try preflightMerge(from: srcChild, to: dstChild, vaultRoot: vaultRoot)
-            } else if srcIsDir != dstIsDir {
-                throw FolderMoveError.typeConflict(relativeDisplayPath(of: dstChild, vaultRoot: vaultRoot))
-            } else if name == ".DS_Store" {
+            case .moveDirectly, .dropSourceDSStore, .moveMarkdownUnique:
                 continue
-            } else if !isSymbolicLink(at: srcChild) && srcChild.pathExtension.lowercased() == "md" {
-                continue
-            } else {
-                // Colliding non-.md attachment or symlink: renaming would silently break relative note links.
-                throw FolderMoveError.conflictingAttachment(relativeDisplayPath(of: dstChild, vaultRoot: vaultRoot))
             }
         }
     }
@@ -454,24 +504,26 @@ enum FolderMover {
             let srcChild = src.appendingPathComponent(name)
             let dstChild = dst.appendingPathComponent(name)
 
-            if !itemExists(at: dstChild) {
+            switch try classifyMergeChild(name: name, srcChild: srcChild, dstChild: dstChild, vaultRoot: vaultRoot) {
+            case .moveDirectly:
                 try fm.moveItem(at: srcChild, to: dstChild)
                 ledger.movedEntries.append(.init(from: srcChild, to: dstChild))
-            } else if isRealDirectory(at: srcChild) && isRealDirectory(at: dstChild) {
+            case .recurseIntoDirectory:
                 try executeMerge(from: srcChild, to: dstChild, vaultRoot: vaultRoot, ledger: &ledger)
-            } else if name == ".DS_Store" {
+            case .dropSourceDSStore:
                 // Finder metadata already exists in dst; drop source duplicate so src can be removed.
                 try fm.removeItem(at: srcChild)
-            } else if !isSymbolicLink(at: srcChild) && srcChild.pathExtension.lowercased() == "md" {
+            case .moveMarkdownUnique:
                 let uniqueDst = uniqueURL(for: dstChild, isDirectory: false)
                 try fm.moveItem(at: srcChild, to: uniqueDst)
                 ledger.movedEntries.append(.init(from: srcChild, to: uniqueDst))
-            } else {
-                throw FolderMoveError.conflictingAttachment(relativeDisplayPath(of: dstChild, vaultRoot: vaultRoot))
             }
         }
 
-        try fm.removeItem(at: src)
+        // Remove only if truly empty so concurrent files added mid-merge are never deleted.
+        if rmdir(src.path) != 0 {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .ENOTEMPTY)
+        }
         ledger.removedSourceDirectories.append(src)
     }
 
@@ -491,12 +543,9 @@ enum FolderMover {
     }
 
     private static func removeEmptyDirectories<S: Sequence>(_ dirs: S) where S.Element == URL {
-        let fm = FileManager.default
         for dir in dirs {
-            guard isRealDirectory(at: dir),
-                  let contents = try? fm.contentsOfDirectory(atPath: dir.path),
-                  contents.isEmpty else { continue }
-            try? fm.removeItem(at: dir)
+            guard isRealDirectory(at: dir) else { continue }
+            _ = rmdir(dir.path)
         }
     }
 }

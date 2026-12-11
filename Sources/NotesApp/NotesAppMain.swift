@@ -149,6 +149,8 @@ struct NotesAppMain: App {
                 }
                 .disabled(selectedFolder == nil)
 
+                Divider()
+
                 Button("Move Folder to Trash", role: .destructive) {
                     guard let folder = selectedFolder else { return }
                     store.deleteFolder(folder)

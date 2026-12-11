@@ -68,11 +68,11 @@ final class VaultStoreFolderTests: XCTestCase {
     func testArchiveFolderAndUndoFlushesPendingEditsAndPreservesSiblingPrefix() throws {
         try writeNote("Projects/Alpha/Spec.md", content: "# Spec\n")
         try writeNote("Projects/Alpha/Sub/Deep.md", content: "# Deep\n")
-        try writeNote("Projects 2/Other.md", content: "# Other\n")
+        try writeNote("Projects/Alpha 2/Other.md", content: "# Other\n")
 
         let store = makeStore()
         store.useThreePaneLayout = true
-        store.expandedFolders = ["Projects", "Projects/Alpha", "Projects 2"]
+        store.expandedFolders = ["Projects", "Projects/Alpha", "Projects/Alpha 2"]
         store.selectedFolderPath = "Projects/Alpha"
 
         let spec = try XCTUnwrap(store.allNotes.first(where: { $0.id == "Projects/Alpha/Spec.md" }))
@@ -87,13 +87,13 @@ final class VaultStoreFolderTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: archivedSpecURL, encoding: .utf8), "# Spec\nUnsaved edits\n")
         XCTAssertFalse(FolderMover.itemExists(at: vaultRoot.appendingPathComponent("Projects/Alpha")))
 
-        // Folder tree & state updated; sibling "Projects 2" expansion untouched.
+        // Folder tree & state updated; shared-prefix sibling "Projects/Alpha 2" expansion untouched.
         XCTAssertNil(store.selectedFolderPath)
         XCTAssertFalse(store.expandedFolders.contains("Projects/Alpha"))
-        XCTAssertTrue(store.expandedFolders.contains("Projects 2"))
+        XCTAssertTrue(store.expandedFolders.contains("Projects/Alpha 2"))
         XCTAssertEqual(store.archivedRootFolders.map(\.id), ["_archive/Projects"])
         XCTAssertEqual(store.archivedRootFolders.first?.subfolders.map(\.id), ["_archive/Projects/Alpha"])
-        XCTAssertEqual(store.selectedNoteID, "Projects 2/Other.md")
+        XCTAssertEqual(store.selectedNoteID, "Projects/Alpha 2/Other.md")
 
         // Edit the replacement note, then click Undo -> replacement edit must flush too!
         store.updateEditorText("# Other\nKeep this edit\n")
@@ -101,7 +101,7 @@ final class VaultStoreFolderTests: XCTestCase {
         undo()
 
         XCTAssertEqual(
-            try String(contentsOf: vaultRoot.appendingPathComponent("Projects 2/Other.md"), encoding: .utf8),
+            try String(contentsOf: vaultRoot.appendingPathComponent("Projects/Alpha 2/Other.md"), encoding: .utf8),
             "# Other\nKeep this edit\n"
         )
         XCTAssertTrue(FolderMover.itemExists(at: vaultRoot.appendingPathComponent("Projects/Alpha/Spec.md")))
@@ -255,5 +255,50 @@ final class VaultStoreFolderTests: XCTestCase {
         // Loose archived notes live in archivedLooseNotes without creating an "_archive" folder node.
         XCTAssertEqual(store.archivedLooseNotes.map(\.id), ["_archive/Loose.md"])
         XCTAssertEqual(store.archivedRootFolders.map(\.id), ["_archive/Work"])
+    }
+
+    func testAsyncFlushSuccessCompletesArchiveAndUndo() throws {
+        try writeNote("Projects/Alpha/Spec.md", content: "# Spec\n")
+        var pendingCallbacks: [@MainActor (Bool) -> Void] = []
+        let store = makeStore(flushEditor: { completion in
+            pendingCallbacks.append(completion)
+        })
+
+        store.archiveFolder("Projects/Alpha")
+        XCTAssertEqual(pendingCallbacks.count, 1)
+        // Must not move until flush completes.
+        XCTAssertTrue(FolderMover.itemExists(at: vaultRoot.appendingPathComponent("Projects/Alpha/Spec.md")))
+
+        pendingCallbacks.removeFirst()(true)
+        XCTAssertTrue(FolderMover.itemExists(at: vaultRoot.appendingPathComponent("_archive/Projects/Alpha/Spec.md")))
+        let undo = try XCTUnwrap(store.toast?.undoAction)
+
+        undo()
+        XCTAssertEqual(pendingCallbacks.count, 1)
+        XCTAssertTrue(FolderMover.itemExists(at: vaultRoot.appendingPathComponent("_archive/Projects/Alpha/Spec.md")))
+
+        pendingCallbacks.removeFirst()(true)
+        XCTAssertTrue(FolderMover.itemExists(at: vaultRoot.appendingPathComponent("Projects/Alpha/Spec.md")))
+    }
+
+    func testDeleteArchivedFolderInArchiveSectionSelectsArchivedFallback() throws {
+        try writeNote("Inbox/Active.md", content: "# Active\n")
+        try writeNote("_archive/OldA/One.md", content: "# One\n")
+        try writeNote("_archive/OldB/Two.md", content: "# Two\n")
+
+        let store = makeStore()
+        store.useThreePaneLayout = true
+        store.sidebarSection = .archive
+        store.selectedFolderPath = "_archive/OldA"
+        let openArchived = try XCTUnwrap(store.allNotes.first(where: { $0.id == "_archive/OldA/One.md" }))
+        store.selectNote(openArchived)
+
+        store.deleteFolder("_archive/OldA")
+        // Stays within Archive rather than jumping to active Inbox/Active.md.
+        XCTAssertEqual(store.selectedNoteID, "_archive/OldB/Two.md")
+
+        // Deleting the last archived folder clears selection rather than selecting an active note.
+        store.deleteFolder("_archive/OldB")
+        XCTAssertNil(store.selectedNoteID)
     }
 }

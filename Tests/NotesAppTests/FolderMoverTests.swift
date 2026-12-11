@@ -181,4 +181,89 @@ final class FolderMoverTests: XCTestCase {
         XCTAssertTrue(FolderMover.itemExists(at: src.appendingPathComponent("Fresh.md")))
         XCTAssertFalse(FolderMover.itemExists(at: dst))
     }
+
+    func testMergeRollbackRestoresMovedEntriesOnMidMergeFailure() throws {
+        try writeFile("_archive/Projects/Alpha/Existing.md", content: "# Existing\n")
+        try writeFile("_archive/Projects/Alpha/z-locked/Keep.md", content: "# Keep\n")
+        try writeFile("Projects/Alpha/a-first.md", content: "# First\n")
+        try writeFile("Projects/Alpha/z-locked/New.md", content: "# New\n")
+
+        let lockedDst = vaultRoot.appendingPathComponent("_archive/Projects/Alpha/z-locked")
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: lockedDst.path)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: lockedDst.path)
+        }
+
+        let src = vaultRoot.appendingPathComponent("Projects/Alpha")
+        let dst = vaultRoot.appendingPathComponent("_archive/Projects/Alpha")
+
+        XCTAssertThrowsError(try FolderMover.mergeMove(from: src, to: dst, inside: vaultRoot))
+
+        // First file moved before failure must be rolled back to src.
+        XCTAssertTrue(FolderMover.itemExists(at: src.appendingPathComponent("a-first.md")))
+        XCTAssertTrue(FolderMover.itemExists(at: src.appendingPathComponent("z-locked/New.md")))
+        XCTAssertFalse(FolderMover.itemExists(at: dst.appendingPathComponent("a-first.md")))
+    }
+
+    func testReverseRenamesCollidingMarkdownAndRejectsRecreatedFileAtRemovedSubdir() throws {
+        try writeFile("_archive/Projects/Alpha/Existing.md", content: "# Existing\n")
+        try writeFile("Projects/Alpha/Note.md", content: "# Original\n")
+        try writeFile("Projects/Alpha/Sub/Deep.md", content: "# Deep\n")
+        let existingSub = vaultRoot.appendingPathComponent("_archive/Projects/Alpha/Sub")
+        try FileManager.default.createDirectory(at: existingSub, withIntermediateDirectories: true)
+
+        let src = vaultRoot.appendingPathComponent("Projects/Alpha")
+        let dst = vaultRoot.appendingPathComponent("_archive/Projects/Alpha")
+        let ledger = try FolderMover.mergeMove(from: src, to: dst, inside: vaultRoot)
+
+        // Recreate Sub as a regular file -> reverse must reject before moving anything.
+        try writeFile("Projects/Alpha/Sub", content: "blocking file")
+        XCTAssertThrowsError(try FolderMover.reverse(ledger, inside: vaultRoot)) { error in
+            XCTAssertEqual(error as? FolderMoveError, .undoConflict("Projects/Alpha/Sub"))
+        }
+        XCTAssertTrue(FolderMover.itemExists(at: dst.appendingPathComponent("Note.md")))
+
+        // Remove blocking file and instead recreate Note.md -> reverse renames restored Note.md to Note 2.md.
+        try FileManager.default.removeItem(at: vaultRoot.appendingPathComponent("Projects/Alpha/Sub"))
+        try writeFile("Projects/Alpha/Note.md", content: "# Recreated\n")
+
+        let result = try FolderMover.reverse(ledger, inside: vaultRoot)
+        XCTAssertEqual(result.renamedConflictCount, 1)
+        XCTAssertEqual(try String(contentsOf: src.appendingPathComponent("Note.md"), encoding: .utf8), "# Recreated\n")
+        XCTAssertEqual(try String(contentsOf: src.appendingPathComponent("Note 2.md"), encoding: .utf8), "# Original\n")
+        XCTAssertTrue(FolderMover.itemExists(at: src.appendingPathComponent("Sub/Deep.md")))
+    }
+
+    func testSymlinkedVaultRootWorksForMergeMoveAndRestoreDirectory() throws {
+        let symlinkVault = tempRoot.appendingPathComponent("vault-symlink")
+        try FileManager.default.createSymbolicLink(at: symlinkVault, withDestinationURL: vaultRoot)
+        try writeFile("Projects/Alpha/Spec.md", content: "# Spec\n")
+
+        let src = symlinkVault.appendingPathComponent("Projects/Alpha")
+        let dst = symlinkVault.appendingPathComponent("_archive/Projects/Alpha")
+
+        let ledger = try FolderMover.mergeMove(from: src, to: dst, inside: symlinkVault)
+        XCTAssertTrue(FolderMover.itemExists(at: dst.appendingPathComponent("Spec.md")))
+        _ = try FolderMover.reverse(ledger, inside: symlinkVault)
+        XCTAssertTrue(FolderMover.itemExists(at: src.appendingPathComponent("Spec.md")))
+
+        let externalTrash = tempRoot.appendingPathComponent("external-trash/Alpha")
+        try FileManager.default.createDirectory(at: externalTrash.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.moveItem(at: src, to: externalTrash)
+
+        _ = try FolderMover.restoreDirectory(from: externalTrash, to: src, inside: symlinkVault)
+        XCTAssertTrue(FolderMover.itemExists(at: src.appendingPathComponent("Spec.md")))
+    }
+
+    func testArchiveCaseConflictRejectsDifferentlyCasedArchiveDirectory() throws {
+        try FileManager.default.createDirectory(
+            at: vaultRoot.appendingPathComponent("_Archive"),
+            withIntermediateDirectories: true
+        )
+        XCTAssertThrowsError(
+            try FolderMover.validateFolderPath("_archive/Projects", in: vaultRoot, expectingArchived: true)
+        ) { error in
+            XCTAssertEqual(error as? FolderMoveError, .archiveCaseConflict("_Archive"))
+        }
+    }
 }
