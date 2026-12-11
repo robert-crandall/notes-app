@@ -140,7 +140,7 @@ struct SidebarView: View {
                             }
 
                         case .archive:
-                            if store.archivedNotes.isEmpty {
+                            if store.archivedNotes.isEmpty && store.archivedRootFolders.isEmpty {
                                 emptyStrip("Archive is empty.")
                             } else {
                                 ForEach(store.archivedRootFolders) { folder in

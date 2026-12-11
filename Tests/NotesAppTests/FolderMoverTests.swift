@@ -269,4 +269,65 @@ final class FolderMoverTests: XCTestCase {
             XCTAssertEqual(error as? FolderMoveError, .archiveCaseConflict("_Archive"))
         }
     }
+
+    func testReverseRollsBackCompletedMovesOnFailureSoRetryPreservesCollisionMapping() throws {
+        try writeFile("_archive/Projects/Alpha/Existing.md", content: "# Existing\n")
+        try writeFile("_archive/Projects/Alpha/Sub/Keep.md", content: "# Keep\n")
+        try writeFile("Projects/Alpha/Sub/A.md", content: "# Original A\n")
+        try writeFile("Projects/Alpha/Z.md", content: "# Original Z\n")
+        try writeFile("Projects/Alpha/Z 2.md", content: "# Original Z 2\n")
+
+        let src = vaultRoot.appendingPathComponent("Projects/Alpha")
+        let dst = vaultRoot.appendingPathComponent("_archive/Projects/Alpha")
+        let ledger = try FolderMover.mergeMove(from: src, to: dst, inside: vaultRoot)
+
+        // Recreate both Z.md and Sub/A.md and lock Projects/Alpha/Sub so reversing Z 2.md (unconflicted)
+        // and Z.md (conflicted -> Z 3.md) succeed first, then Sub/A.md (conflicted in locked Sub) fails.
+        try writeFile("Projects/Alpha/Z.md", content: "# Replacement Z\n")
+        try writeFile("Projects/Alpha/Sub/A.md", content: "# Replacement A\n")
+        let lockedSub = vaultRoot.appendingPathComponent("Projects/Alpha/Sub")
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: lockedSub.path)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: lockedSub.path)
+        }
+
+        XCTAssertThrowsError(try FolderMover.reverse(ledger, inside: vaultRoot))
+
+        // Rollback must return both Z 2.md and Z 3.md back to _archive so retry restores and maps them accurately.
+        XCTAssertFalse(FolderMover.itemExists(at: src.appendingPathComponent("Z 2.md")))
+        XCTAssertFalse(FolderMover.itemExists(at: src.appendingPathComponent("Z 3.md")))
+        XCTAssertTrue(FolderMover.itemExists(at: dst.appendingPathComponent("Z.md")))
+        XCTAssertTrue(FolderMover.itemExists(at: dst.appendingPathComponent("Z 2.md")))
+        XCTAssertEqual(
+            try String(contentsOf: src.appendingPathComponent("Z.md"), encoding: .utf8),
+            "# Replacement Z\n"
+        )
+
+        // Unlock and retry: unconflicted Z 2.md keeps its exact path, conflicted Z.md becomes Z 3.md, and Sub/A.md becomes Sub/A 2.md.
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: lockedSub.path)
+        let result = try FolderMover.reverse(ledger, inside: vaultRoot)
+
+        XCTAssertEqual(result.renamedConflictCount, 2)
+        XCTAssertEqual(
+            try String(contentsOf: src.appendingPathComponent("Z 2.md"), encoding: .utf8),
+            "# Original Z 2\n"
+        )
+        XCTAssertEqual(
+            try String(contentsOf: src.appendingPathComponent("Z 3.md"), encoding: .utf8),
+            "# Original Z\n"
+        )
+        XCTAssertEqual(
+            try String(contentsOf: src.appendingPathComponent("Sub/A 2.md"), encoding: .utf8),
+            "# Original A\n"
+        )
+        let canonicalSrc = vaultRoot.standardizedFileURL.resolvingSymlinksInPath().appendingPathComponent("Projects/Alpha")
+        XCTAssertTrue(
+            result.restoredEntries.contains(
+                .init(
+                    from: canonicalSrc.appendingPathComponent("Z.md"),
+                    to: canonicalSrc.appendingPathComponent("Z 3.md")
+                )
+            )
+        )
+    }
 }

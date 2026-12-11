@@ -56,6 +56,10 @@ struct FolderReverseResult: Sendable, Equatable {
 enum FolderMover {
     static let ignoredTopLevel: Set<String> = [".git", ".obsidian", ".obsidian.mobile", ".DS_Store"]
 
+    static func isIgnoredTopLevel(_ name: String) -> Bool {
+        ignoredTopLevel.contains { $0.caseInsensitiveCompare(name) == .orderedSame }
+    }
+
     /// Validates a vault-relative folder path (e.g. "Projects/Alpha" or "_archive/Projects/Alpha").
     /// Rejects vault root, `_archive` root, ignored system folders, path traversal, and symlinked ancestors.
     static func validateFolderPath(
@@ -76,7 +80,7 @@ enum FolderMover {
         }
 
         let first = components[0]
-        if ignoredTopLevel.contains(first) {
+        if isIgnoredTopLevel(first) {
             throw FolderMoveError.invalidPath(relativePath)
         }
         if relativePath.lowercased() == "_archive" {
@@ -87,7 +91,6 @@ enum FolderMover {
                 guard first == "_archive", components.count >= 2 else {
                     throw FolderMoveError.invalidPath(relativePath)
                 }
-                try verifyArchiveRootCasing(in: vaultRoot)
             } else {
                 guard first.lowercased() != "_archive" else {
                     throw FolderMoveError.invalidPath(relativePath)
@@ -266,53 +269,68 @@ enum FolderMover {
             }
         }
 
-        // 1. Recreate source directories removed during merge (shallowest first).
-        for dir in ledger.removedSourceDirectories.reversed() where !itemExists(at: dir) {
-            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
-        }
-
+        var reverseLedger = FolderMoveLedger()
         var restoredCount = 0
         var skippedMissingCount = 0
         var renamedConflictCount = 0
         var restoredEntries: [FolderMoveLedger.Entry] = []
 
-        // 2. Replay moved entries in reverse order.
-        for entry in ledger.movedEntries.reversed() {
-            guard itemExists(at: entry.to) else {
-                skippedMissingCount += 1
-                continue
-            }
-            let parent = entry.from.deletingLastPathComponent()
-            if !itemExists(at: parent) {
-                try fm.createDirectory(at: parent, withIntermediateDirectories: true)
+        do {
+            // 1. Recreate source directories removed during merge (shallowest first).
+            for dir in ledger.removedSourceDirectories.reversed() where !itemExists(at: dir) {
+                try createMissingParents(of: dir, inside: canonicalVault, ledger: &reverseLedger)
+                if !itemExists(at: dir) {
+                    try fm.createDirectory(at: dir, withIntermediateDirectories: false)
+                    reverseLedger.createdDirectories.append(dir)
+                }
             }
 
-            if !itemExists(at: entry.from) {
-                try fm.moveItem(at: entry.to, to: entry.from)
-                restoredCount += 1
-                restoredEntries.append(.init(from: entry.from, to: entry.from))
-            } else if isRealDirectory(at: entry.to) && isRealDirectory(at: entry.from) {
-                let mergeLedger = try mergeMove(from: entry.to, to: entry.from, inside: canonicalVault)
-                restoredCount += 1
-                renamedConflictCount += mergeLedger.renamedFileCount
-                let toPrefix = entry.to.path.hasSuffix("/") ? entry.to.path : entry.to.path + "/"
-                for moved in mergeLedger.movedEntries {
-                    if moved.from.path.hasPrefix(toPrefix) {
-                        let relSuffix = String(moved.from.path.dropFirst(toPrefix.count))
-                        let originalLocation = entry.from.appendingPathComponent(relSuffix)
-                        restoredEntries.append(.init(from: originalLocation, to: moved.to))
-                    }
+            // 2. Replay unconflicted entries first so conflict renames never steal another entry's original path.
+            let reversedEntries = Array(ledger.movedEntries.reversed())
+            let orderedEntries = reversedEntries.filter { !itemExists(at: $0.from) }
+                + reversedEntries.filter { itemExists(at: $0.from) }
+            for entry in orderedEntries {
+                guard itemExists(at: entry.to) else {
+                    skippedMissingCount += 1
+                    continue
                 }
-            } else if !isRealDirectory(at: entry.to) && !isRealDirectory(at: entry.from) &&
-                        entry.to.pathExtension.lowercased() == "md" {
-                let safeDest = uniqueURL(for: entry.from, isDirectory: false)
-                try fm.moveItem(at: entry.to, to: safeDest)
-                restoredCount += 1
-                renamedConflictCount += 1
-                restoredEntries.append(.init(from: entry.from, to: safeDest))
-            } else {
-                throw FolderMoveError.undoConflict(relativeDisplayPath(of: entry.from, vaultRoot: canonicalVault))
+                try createMissingParents(of: entry.from, inside: canonicalVault, ledger: &reverseLedger)
+
+                if !itemExists(at: entry.from) {
+                    try fm.moveItem(at: entry.to, to: entry.from)
+                    reverseLedger.movedEntries.append(.init(from: entry.to, to: entry.from))
+                    restoredCount += 1
+                    restoredEntries.append(.init(from: entry.from, to: entry.from))
+                } else if isRealDirectory(at: entry.to) && isRealDirectory(at: entry.from) {
+                    let mergeLedger = try mergeMove(from: entry.to, to: entry.from, inside: canonicalVault)
+                    reverseLedger.movedEntries.append(contentsOf: mergeLedger.movedEntries)
+                    reverseLedger.createdDirectories.append(contentsOf: mergeLedger.createdDirectories)
+                    reverseLedger.removedSourceDirectories.append(contentsOf: mergeLedger.removedSourceDirectories)
+                    restoredCount += 1
+                    renamedConflictCount += mergeLedger.renamedFileCount
+                    let toPrefix = entry.to.path.hasSuffix("/") ? entry.to.path : entry.to.path + "/"
+                    for moved in mergeLedger.movedEntries {
+                        if moved.from.path.hasPrefix(toPrefix) {
+                            let relSuffix = String(moved.from.path.dropFirst(toPrefix.count))
+                            let originalLocation = entry.from.appendingPathComponent(relSuffix)
+                            restoredEntries.append(.init(from: originalLocation, to: moved.to))
+                        }
+                    }
+                } else if !isRealDirectory(at: entry.to) && !isRealDirectory(at: entry.from) &&
+                            entry.to.pathExtension.lowercased() == "md" {
+                    let safeDest = uniqueURL(for: entry.from, isDirectory: false)
+                    try fm.moveItem(at: entry.to, to: safeDest)
+                    reverseLedger.movedEntries.append(.init(from: entry.to, to: safeDest))
+                    restoredCount += 1
+                    renamedConflictCount += 1
+                    restoredEntries.append(.init(from: entry.from, to: safeDest))
+                } else {
+                    throw FolderMoveError.undoConflict(relativeDisplayPath(of: entry.from, vaultRoot: canonicalVault))
+                }
             }
+        } catch {
+            rollback(reverseLedger)
+            throw error
         }
 
         // 3. Remove directories created by the forward move if now empty (deepest first).
@@ -348,6 +366,29 @@ enum FolderMover {
         return type == .typeDirectory
     }
 
+    /// Removes empty parent directories inside `_archive` after a single archived note is moved or trashed.
+    /// Stops immediately if any directory still contains files (such as attachments) or is a symlink.
+    static func pruneEmptyArchiveDirectories(containingRelativePath relativePath: String, in vaultRoot: URL) {
+        guard relativePath.hasPrefix("_archive/") else { return }
+        let canonicalVault = canonicalVaultRoot(vaultRoot)
+        let archiveRoot = canonicalVault.appendingPathComponent("_archive")
+        guard !isSymbolicLink(at: archiveRoot), isRealDirectory(at: archiveRoot) else { return }
+
+        let archivePath = archiveRoot.path
+        let startURL = canonicalVault.appendingPathComponent(relativePath).deletingLastPathComponent()
+        guard let validatedStart = try? validateExistingAncestors(of: startURL, inside: canonicalVault) else {
+            return
+        }
+        var current = validatedStart
+        while current.path == archivePath || current.path.hasPrefix(archivePath + "/") {
+            guard !isSymbolicLink(at: current), isRealDirectory(at: current), rmdir(current.path) == 0 else {
+                break
+            }
+            if current.path == archivePath { break }
+            current = current.deletingLastPathComponent()
+        }
+    }
+
     private static func canonicalVaultRoot(_ vaultRoot: URL) -> URL {
         vaultRoot.standardizedFileURL.resolvingSymlinksInPath()
     }
@@ -369,6 +410,9 @@ enum FolderMover {
         allowSymlinkLeaf: Bool
     ) throws -> URL {
         let canonicalVault = canonicalVaultRoot(vaultRoot)
+        if components.first == "_archive" {
+            try verifyArchiveRootCasing(in: canonicalVault)
+        }
         let vaultPrefix = canonicalVault.path.hasSuffix("/") ? canonicalVault.path : canonicalVault.path + "/"
         var current = canonicalVault
 
@@ -516,7 +560,9 @@ enum FolderMover {
     ) throws {
         let fm = FileManager.default
         let children = try fm.contentsOfDirectory(atPath: src.path).sorted()
-        for name in children {
+        let orderedChildren = children.filter { !itemExists(at: dst.appendingPathComponent($0)) }
+            + children.filter { itemExists(at: dst.appendingPathComponent($0)) }
+        for name in orderedChildren {
             let srcChild = src.appendingPathComponent(name)
             let dstChild = dst.appendingPathComponent(name)
 

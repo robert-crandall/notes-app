@@ -260,22 +260,44 @@ final class VaultStore {
         let rootPrefix = rootURL.path.hasSuffix("/") ? rootURL.path : rootURL.path + "/"
         let fm = FileManager.default
 
-        let ignoredTopLevel = FolderMover.ignoredTopLevel
         var loaded: [NoteItem] = []
+        var archivedDirectories: [String] = []
 
         if let enumerator = fm.enumerator(
             at: rootURL,
-            includingPropertiesForKeys: [.isRegularFileKey, .contentModificationDateKey, .fileSizeKey, .isDirectoryKey],
+            includingPropertiesForKeys: [
+                .isRegularFileKey,
+                .contentModificationDateKey,
+                .fileSizeKey,
+                .isDirectoryKey,
+                .isSymbolicLinkKey,
+                .isPackageKey
+            ],
             options: [.skipsPackageDescendants]
         ) {
             for case let fileURL as URL in enumerator {
                 let filePath = fileURL.standardizedFileURL.path
                 guard filePath.hasPrefix(rootPrefix) else { continue }
                 let rel = String(filePath.dropFirst(rootPrefix.count))
-                let firstComponent = rel.split(separator: "/").first.map(String.init) ?? ""
-                if ignoredTopLevel.contains(firstComponent) {
+                let components = rel.split(separator: "/").map(String.init)
+                let firstComponent = components.first ?? ""
+                if FolderMover.isIgnoredTopLevel(firstComponent) {
                     enumerator.skipDescendants()
                     continue
+                }
+
+                if rel.hasPrefix("_archive/") {
+                    if let dirValues = try? fileURL.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey, .isPackageKey]),
+                       dirValues.isDirectory == true {
+                        if components.dropFirst().contains(where: { FolderMover.isIgnoredTopLevel($0) }) ||
+                           dirValues.isSymbolicLink == true ||
+                           dirValues.isPackage == true {
+                            enumerator.skipDescendants()
+                            continue
+                        }
+                        archivedDirectories.append(rel)
+                        continue
+                    }
                 }
 
                 guard fileURL.pathExtension.lowercased() == "md" else { continue }
@@ -316,25 +338,21 @@ final class VaultStore {
                 .prefix(40)
         )
 
-        buildFolderTree()
+        buildFolderTree(archivedDirectories: archivedDirectories)
 
         if let folder = selectedFolderPath, !folder.isEmpty {
-            let prefix = folder + "/"
             let expectingArchived = folder.hasPrefix("_archive/")
-            let folderStillExists = allNotes.contains { note in
-                note.isArchived == expectingArchived &&
-                (note.folderPath == folder || note.folderPath.hasPrefix(prefix))
-            }
-            if !folderStillExists {
+            if !folderExistsInIndex(folder, expectingArchived: expectingArchived) {
                 selectedFolderPath = nil
             }
         }
 
         // Preserve selection if still valid, otherwise select first sensible note
         if let currentID = selectedNoteID, let match = allNotes.first(where: { $0.id == currentID }) {
-            editorText = match.content
-            liveWordCount = match.wordCount
-            liveLineCount = match.lineCount
+            let activeText = failedSaveDrafts[currentID] ?? match.content
+            editorText = activeText
+            liveWordCount = activeText.split(whereSeparator: \.isWhitespace).count
+            liveLineCount = activeText.isEmpty ? 0 : activeText.components(separatedBy: .newlines).count
             editorLoadGeneration += 1
         } else if let firstRecent = recentNotes.first {
             selectNote(firstRecent)
@@ -354,19 +372,24 @@ final class VaultStore {
         }
     }
 
-    private func buildFolderTree() {
+    private func buildFolderTree(archivedDirectories: [String] = []) {
         let activeTree = Self.buildTree(from: allNotes.filter { !$0.isArchived }, leadingPrefix: nil)
         rootFolders = activeTree.folders
         rootLooseNotes = activeTree.looseNotes
 
-        let archivedTree = Self.buildTree(from: allNotes.filter(\.isArchived), leadingPrefix: "_archive")
+        let archivedTree = Self.buildTree(
+            from: allNotes.filter(\.isArchived),
+            leadingPrefix: "_archive",
+            extraFolderPaths: archivedDirectories
+        )
         archivedRootFolders = archivedTree.folders
         archivedLooseNotes = archivedTree.looseNotes
     }
 
     private static func buildTree(
         from notes: [NoteItem],
-        leadingPrefix: String?
+        leadingPrefix: String?,
+        extraFolderPaths: [String] = []
     ) -> (folders: [FolderNode], looseNotes: [NoteItem]) {
         var loose: [NoteItem] = []
 
@@ -392,27 +415,37 @@ final class VaultStore {
         }
 
         let root = Builder(id: "", name: "")
-        for note in notes {
-            var parts = note.folderPath.split(separator: "/").map(String.init)
+
+        func ensureFolderNode(for folderPath: String) -> Builder? {
+            var parts = folderPath.split(separator: "/").map(String.init)
             if let leadingPrefix, parts.first == leadingPrefix {
                 parts.removeFirst()
             }
-            if parts.isEmpty {
-                loose.append(note)
-            } else {
-                var current = root
-                var accPath = leadingPrefix ?? ""
-                for part in parts {
-                    accPath = accPath.isEmpty ? part : "\(accPath)/\(part)"
-                    if let existing = current.children[part] {
-                        current = existing
-                    } else {
-                        let next = Builder(id: accPath, name: part)
-                        current.children[part] = next
-                        current = next
-                    }
+            guard !parts.isEmpty else { return nil }
+            var current = root
+            var accPath = leadingPrefix ?? ""
+            for part in parts {
+                accPath = accPath.isEmpty ? part : "\(accPath)/\(part)"
+                if let existing = current.children[part] {
+                    current = existing
+                } else {
+                    let next = Builder(id: accPath, name: part)
+                    current.children[part] = next
+                    current = next
                 }
-                current.notes.append(note)
+            }
+            return current
+        }
+
+        for folderPath in extraFolderPaths {
+            _ = ensureFolderNode(for: folderPath)
+        }
+
+        for note in notes {
+            if let folder = ensureFolderNode(for: note.folderPath) {
+                folder.notes.append(note)
+            } else {
+                loose.append(note)
             }
         }
 
@@ -428,9 +461,10 @@ final class VaultStore {
     func selectNote(_ note: NoteItem) {
         flushPendingSave()
         selectedNoteID = note.id
-        editorText = note.content
-        liveWordCount = note.wordCount
-        liveLineCount = note.lineCount
+        let activeText = failedSaveDrafts[note.id] ?? note.content
+        editorText = activeText
+        liveWordCount = activeText.split(whereSeparator: \.isWhitespace).count
+        liveLineCount = activeText.isEmpty ? 0 : activeText.components(separatedBy: .newlines).count
         externalChangeDetected = false
         editorLoadGeneration += 1
         expandAncestors(of: note)
@@ -461,16 +495,23 @@ final class VaultStore {
     }
 
     func handleWebEditorContentChanged(path: String, markdown: String, headings: [NoteHeading], wordCount: Int?, lineCount: Int?) {
+        let existingContent = allNotes.first(where: { $0.id == path })?.content
         if path == selectedNoteID {
             self.headings = headings
             if let wordCount { self.liveWordCount = wordCount }
             if let lineCount { self.liveLineCount = lineCount }
+            if existingContent == markdown {
+                failedSaveDrafts.removeValue(forKey: path)
+            }
             guard markdown != editorText else { return }
             editorText = markdown
         } else {
             // Allow flushed saves from a note we just navigated away from
-            guard let existing = allNotes.first(where: { $0.id == path }),
-                  existing.content != markdown else { return }
+            guard let existingContent else { return }
+            if existingContent == markdown {
+                failedSaveDrafts.removeValue(forKey: path)
+                return
+            }
         }
         persistText(markdown, forNoteID: path)
     }
@@ -577,6 +618,12 @@ final class VaultStore {
         editorText = newText
 
         guard let noteID = selectedNoteID else { return }
+        if let note = selectedNote, note.id == noteID, newText == note.content {
+            failedSaveDrafts.removeValue(forKey: noteID)
+            saveTask?.cancel()
+            saveTask = nil
+            return
+        }
 
         saveTask?.cancel()
         saveTask = Task { [weak self] in
@@ -837,6 +884,8 @@ final class VaultStore {
             editorController.setReadOnly(true)
         }
 
+        let startSelectedID = selectedNoteID
+        let startLoadGen = editorLoadGeneration
         let gate = FlushGate()
         let timeout = flushTimeoutDuration
         let timeoutTask = Task { @MainActor [weak self] in
@@ -862,10 +911,23 @@ final class VaultStore {
                     self?.editorController.setReadOnly(false)
                 }
             }
+            guard let self,
+                  !self.isSwitchingVault,
+                  self.vaultURL.standardizedFileURL == vaultRoot.standardizedFileURL else {
+                return
+            }
             guard flushed else {
-                self?.errorBanner = ErrorBanner(
+                self.errorBanner = ErrorBanner(
                     summary: "Could not save pending edits before \(operationName)",
                     details: "The editor failed to flush unsaved changes. No files were moved.",
+                    retryAction: { retryWholeOperation(recoverFailedDrafts) }
+                )
+                return
+            }
+            if self.selectedNoteID != startSelectedID || self.editorLoadGeneration != startLoadGen {
+                self.errorBanner = ErrorBanner(
+                    summary: "Note changed while saving before \(operationName)",
+                    details: "Another note was opened while pending edits were flushing. No files were moved.",
                     retryAction: { retryWholeOperation(recoverFailedDrafts) }
                 )
                 return
@@ -968,6 +1030,7 @@ final class VaultStore {
                     withIntermediateDirectories: true
                 )
                 try FileManager.default.moveItem(at: srcURL, to: dstURL)
+                FolderMover.pruneEmptyArchiveDirectories(containingRelativePath: note.relativePath, in: vaultRoot)
                 self.lastInternalWriteAt = Date()
                 self.reloadVault()
                 if let restored = self.allNotes.first(where: { $0.id == actualRestoredRel }) {
@@ -1022,6 +1085,9 @@ final class VaultStore {
             do {
                 self.lastInternalWriteAt = Date()
                 let trashedURL = try self.trashItemHandler(srcURL)
+                if note.isArchived {
+                    FolderMover.pruneEmptyArchiveDirectories(containingRelativePath: note.relativePath, in: vaultRoot)
+                }
                 self.lastInternalWriteAt = Date()
                 let wasSelected = (self.selectedNoteID == note.id)
                 self.reloadVault()
@@ -1081,7 +1147,16 @@ final class VaultStore {
                 self.errorBanner = ErrorBanner(
                     summary: "Restore from Trash failed for \"\(title)\"",
                     details: "MOVE \(trashedURL.path) -> \(dstURL.path)\n\(error.localizedDescription)",
-                    retryAction: nil
+                    retryAction: { [weak self] in
+                        guard let self,
+                              self.vaultURL.standardizedFileURL == vaultRoot.standardizedFileURL else { return }
+                        self.restoreDeletedNote(
+                            from: trashedURL,
+                            toOriginalRelativePath: relativePath,
+                            inVaultRoot: vaultRoot,
+                            title: title
+                        )
+                    }
                 )
             }
         }
@@ -1201,6 +1276,9 @@ final class VaultStore {
             do {
                 self.lastInternalWriteAt = Date()
                 let ledger = try FolderMover.mergeMove(from: srcURL, to: dstURL, inside: vaultRoot)
+                if !archiving {
+                    FolderMover.pruneEmptyArchiveDirectories(containingRelativePath: folderID, in: vaultRoot)
+                }
                 self.lastInternalWriteAt = Date()
 
                 self.pruneFolderUIState(for: folderID)
@@ -1271,26 +1349,28 @@ final class VaultStore {
         }
     }
 
-    private func folderExistsInIndex(_ folderID: String, expectingArchived: Bool) -> Bool {
-        allNotes.contains {
-            $0.isArchived == expectingArchived && Self.folderContains(folderID, path: $0.folderPath)
-        }
-    }
-
-    private func resolveIndexedFolderPath(_ folderID: String, expectingArchived: Bool) -> String? {
-        if folderExistsInIndex(folderID, expectingArchived: expectingArchived) {
-            return folderID
-        }
-        let targetComponents = folderID.split(separator: "/").map(String.init)
-        for note in allNotes where note.isArchived == expectingArchived {
-            let noteComponents = note.folderPath.split(separator: "/").map(String.init)
-            guard noteComponents.count >= targetComponents.count else { continue }
-            let prefix = Array(noteComponents.prefix(targetComponents.count))
-            if zip(prefix, targetComponents).allSatisfy({ $0.caseInsensitiveCompare($1) == .orderedSame }) {
-                return prefix.joined(separator: "/")
+    private static func findFolderID(_ target: String, in nodes: [FolderNode], caseInsensitive: Bool = false) -> String? {
+        for node in nodes {
+            let matches = caseInsensitive
+                ? (node.id.caseInsensitiveCompare(target) == .orderedSame)
+                : (node.id == target)
+            if matches { return node.id }
+            if let found = findFolderID(target, in: node.subfolders, caseInsensitive: caseInsensitive) {
+                return found
             }
         }
         return nil
+    }
+
+    private func folderExistsInIndex(_ folderID: String, expectingArchived: Bool) -> Bool {
+        let roots = expectingArchived ? archivedRootFolders : rootFolders
+        return Self.findFolderID(folderID, in: roots) != nil
+    }
+
+    private func resolveIndexedFolderPath(_ folderID: String, expectingArchived: Bool) -> String? {
+        let roots = expectingArchived ? archivedRootFolders : rootFolders
+        return Self.findFolderID(folderID, in: roots)
+            ?? Self.findFolderID(folderID, in: roots, caseInsensitive: true)
     }
 
     private func selectFallbackNote(inArchivedContext: Bool) {
@@ -1349,9 +1429,11 @@ final class VaultStore {
             blockingFailedDraftsMatching: { id in
                 let canonicalVault = vaultRoot.standardizedFileURL.resolvingSymlinksInPath()
                 let currentURL = canonicalVault.appendingPathComponent(id).standardizedFileURL
+                let currentPath = (try? currentURL.resourceValues(forKeys: [.canonicalPathKey]).canonicalPath) ?? currentURL.path
                 return ledger.movedEntries.contains { entry in
-                    let movedPath = entry.to.standardizedFileURL.path
-                    return currentURL.path == movedPath || currentURL.path.hasPrefix(movedPath + "/")
+                    let movedURL = entry.to.standardizedFileURL
+                    let movedPath = (try? movedURL.resourceValues(forKeys: [.canonicalPathKey]).canonicalPath) ?? movedURL.path
+                    return currentPath == movedPath || currentPath.hasPrefix(movedPath + "/")
                 }
             }
         ) { [weak self] in
@@ -1438,6 +1520,9 @@ final class VaultStore {
             do {
                 self.lastInternalWriteAt = Date()
                 let trashedURL = try self.trashItemHandler(srcURL)
+                if folderID.hasPrefix("_archive/") {
+                    FolderMover.pruneEmptyArchiveDirectories(containingRelativePath: folderID, in: vaultRoot)
+                }
                 self.lastInternalWriteAt = Date()
 
                 self.pruneFolderUIState(for: folderID)
@@ -1560,6 +1645,13 @@ final class VaultStore {
             guard let self else { return }
             defer { self.isSwitchingVault = false }
             guard self.flushPendingSave() else { return }
+            for (noteID, draft) in self.failedSaveDrafts.sorted(by: { $0.key < $1.key }) {
+                guard self.persistText(draft, forNoteID: noteID) else { return }
+                if noteID == self.selectedNoteID {
+                    self.editorText = draft
+                    self.editorLoadGeneration += 1
+                }
+            }
             self.defaults.set(url.path, forKey: "notesapp.vaultPath")
             self.vaultURL = url
             self.failedSaveDrafts.removeAll()

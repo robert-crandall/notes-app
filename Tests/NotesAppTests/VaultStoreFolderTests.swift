@@ -344,6 +344,40 @@ final class VaultStoreFolderTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: archivedA, encoding: .utf8), "# A\nNewer saved edit\n")
     }
 
+    func testFailedDraftRetryRecoversDraftBeforeArchivingAndRemainsBlockedWhileUnwritable() throws {
+        try writeNote("Projects/Beta/B.md", content: "# B\n")
+        try writeNote("Inbox/Other.md", content: "# Other\n")
+
+        let store = makeStore()
+        let noteB = try XCTUnwrap(store.allNotes.first(where: { $0.id == "Projects/Beta/B.md" }))
+        let other = try XCTUnwrap(store.allNotes.first(where: { $0.id == "Inbox/Other.md" }))
+        store.selectNote(noteB)
+
+        let betaDir = vaultRoot.appendingPathComponent("Projects/Beta")
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: betaDir.path)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: betaDir.path)
+        }
+
+        store.handleWebEditorContentChanged(path: noteB.id, markdown: "# B\nRecovered draft\n", headings: [], wordCount: 3, lineCount: 2)
+        store.selectNote(other)
+
+        store.archiveFolder("Projects/Beta")
+        XCTAssertFalse(FolderMover.itemExists(at: vaultRoot.appendingPathComponent("_archive/Projects/Beta")))
+        let firstRetry = try XCTUnwrap(store.errorBanner?.retryAction)
+
+        // Retrying while still unwritable keeps the move blocked and still offers Retry.
+        firstRetry()
+        XCTAssertFalse(FolderMover.itemExists(at: vaultRoot.appendingPathComponent("_archive/Projects/Beta")))
+        let secondRetry = try XCTUnwrap(store.errorBanner?.retryAction)
+
+        // Restoring write permissions lets Retry persist the retained draft and complete the archive.
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: betaDir.path)
+        secondRetry()
+        let archivedB = vaultRoot.appendingPathComponent("_archive/Projects/Beta/B.md")
+        XCTAssertEqual(try String(contentsOf: archivedB, encoding: .utf8), "# B\nRecovered draft\n")
+    }
+
     func testUndoReopensRenamedOriginalNoteWhenOriginalPathWasRecreated() throws {
         try writeNote("Projects/Alpha/Plan.md", content: "# Original Plan\n")
         try writeNote("Inbox/Other.md", content: "# Other\n")
@@ -440,5 +474,74 @@ final class VaultStoreFolderTests: XCTestCase {
         undoDelete()
         pending.removeFirst()(true)
         XCTAssertTrue(FolderMover.itemExists(at: vaultRoot.appendingPathComponent("Inbox/One.md")))
+    }
+
+    func testArchivedFolderWithRemainingAttachmentsStaysIndexedWhenLastNoteRestored() throws {
+        try writeNote("Projects/Alpha/Spec.md", content: "# Spec\n")
+        try writeNote("Projects/Alpha/diagram.png", content: "png-data")
+        try writeNote("Inbox/Solo.md", content: "# Solo\n")
+
+        let store = makeStore()
+        store.useThreePaneLayout = true
+
+        store.archiveFolder("Projects/Alpha")
+        let archivedSpec = try XCTUnwrap(store.allNotes.first(where: { $0.id == "_archive/Projects/Alpha/Spec.md" }))
+        store.unarchiveNote(archivedSpec)
+
+        // Last Markdown note was restored, leaving only diagram.png in _archive/Projects/Alpha.
+        XCTAssertTrue(store.archivedNotes.isEmpty)
+        XCTAssertEqual(store.archivedRootFolders.map(\.id), ["_archive/Projects"])
+        XCTAssertEqual(store.archivedRootFolders.first?.subfolders.map(\.id), ["_archive/Projects/Alpha"])
+
+        // Selecting the attachment-only archived folder survives reloadVault and can be restored.
+        store.sidebarSection = .archive
+        store.selectedFolderPath = "_archive/Projects/Alpha"
+        store.reloadVault()
+        XCTAssertEqual(store.selectedFolderPath, "_archive/Projects/Alpha")
+
+        store.unarchiveFolder("_archive/Projects/Alpha")
+        XCTAssertTrue(FolderMover.itemExists(at: vaultRoot.appendingPathComponent("Projects/Alpha/diagram.png")))
+        XCTAssertTrue(store.archivedRootFolders.isEmpty)
+
+        // Single-note archive + unarchive with no remaining attachments prunes empty _archive dirs.
+        let solo = try XCTUnwrap(store.allNotes.first(where: { $0.id == "Inbox/Solo.md" }))
+        store.archiveNote(solo)
+        let archivedSolo = try XCTUnwrap(store.allNotes.first(where: { $0.id == "_archive/Inbox/Solo.md" }))
+        store.unarchiveNote(archivedSolo)
+        XCTAssertTrue(store.archivedRootFolders.isEmpty)
+    }
+
+    func testRestoreDeletedNoteProvidesRetryActionThroughSaveFlushBoundary() throws {
+        try writeNote("Inbox/Keep.md", content: "# Keep\n")
+        try writeNote("Inbox/DeleteMe.md", content: "# DeleteMe\n")
+
+        var flushCount = 0
+        let store = makeStore(flushEditor: { completion in
+            flushCount += 1
+            completion(true)
+        })
+        let note = try XCTUnwrap(store.allNotes.first(where: { $0.id == "Inbox/DeleteMe.md" }))
+        store.deleteNote(note)
+        let undo = try XCTUnwrap(store.toast?.undoAction)
+
+        // Lock Inbox so moving the trashed note back fails.
+        let inboxDir = vaultRoot.appendingPathComponent("Inbox")
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: inboxDir.path)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: inboxDir.path)
+        }
+
+        let flushesBeforeUndo = flushCount
+        undo()
+        XCTAssertEqual(flushCount, flushesBeforeUndo + 1)
+        XCTAssertFalse(FolderMover.itemExists(at: vaultRoot.appendingPathComponent("Inbox/DeleteMe.md")))
+        let retry = try XCTUnwrap(store.errorBanner?.retryAction)
+
+        // Restore write permission and retry through the save-flush boundary.
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: inboxDir.path)
+        retry()
+        XCTAssertEqual(flushCount, flushesBeforeUndo + 2)
+        XCTAssertTrue(FolderMover.itemExists(at: vaultRoot.appendingPathComponent("Inbox/DeleteMe.md")))
+        XCTAssertEqual(store.selectedNoteID, "Inbox/DeleteMe.md")
     }
 }
