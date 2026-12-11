@@ -19,6 +19,9 @@ struct NoteListPaneView: View {
         case .recent:
             return "Recent"
         case .archive:
+            if let folder = store.selectedFolderPath, folder.hasPrefix("_archive/") {
+                return (folder as NSString).lastPathComponent
+            }
             return "Archive"
         }
     }
@@ -88,7 +91,7 @@ struct NoteListPaneView: View {
     }
 
     private func shouldShowFolderSubtitle(for note: NoteItem) -> Bool {
-        if store.sidebarSection != .notes { return true }
+        if store.sidebarSection == .recent { return true }
         guard let selectedFolder = store.selectedFolderPath else { return true }
         return note.folderPath != selectedFolder
     }

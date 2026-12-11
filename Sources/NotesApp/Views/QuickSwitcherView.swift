@@ -318,6 +318,8 @@ struct QuickSwitcherView: View {
     private func openResult(_ result: SearchResult) {
         if result.note.isArchived {
             store.sidebarSection = .archive
+        } else if store.sidebarSection == .archive {
+            store.sidebarSection = .notes
         }
         store.selectNote(result.note)
         store.showQuickSwitcher = false
