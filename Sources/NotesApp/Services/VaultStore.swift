@@ -742,15 +742,17 @@ final class VaultStore {
         inVaultRoot vaultRoot: URL,
         operationName: String,
         blockingFailedDraftsMatching matchesDraft: @escaping @MainActor (String) -> Bool = { _ in false },
+        recoverFailedDrafts: Bool = false,
         action: @escaping @MainActor () -> Void
     ) {
-        let retryWholeOperation: @MainActor () -> Void = { [weak self] in
+        let retryWholeOperation: @MainActor (Bool) -> Void = { [weak self] recover in
             guard let self,
                   self.vaultURL.standardizedFileURL == vaultRoot.standardizedFileURL else { return }
             self.withFlushedEdits(
                 inVaultRoot: vaultRoot,
                 operationName: operationName,
                 blockingFailedDraftsMatching: matchesDraft,
+                recoverFailedDrafts: recover,
                 action: action
             )
         }
@@ -766,39 +768,36 @@ final class VaultStore {
                     self.errorBanner = ErrorBanner(
                         summary: existing.summary,
                         details: existing.details,
-                        retryAction: retryWholeOperation
+                        retryAction: { retryWholeOperation(recoverFailedDrafts) }
                     )
                 }
                 return
             }
             let validIDs = Set(self.allNotes.map(\.id))
             self.failedSaveDrafts = self.failedSaveDrafts.filter { validIDs.contains($0.key) }
+
+            if recoverFailedDrafts {
+                var allSaved = true
+                for (id, draft) in self.failedSaveDrafts where matchesDraft(id) {
+                    if self.persistText(draft, forNoteID: id) {
+                        if id == self.selectedNoteID {
+                            self.editorText = draft
+                            self.editorLoadGeneration += 1
+                        }
+                    } else {
+                        allSaved = false
+                    }
+                }
+                guard allSaved else { return }
+            }
+
             let blockingKeys = self.failedSaveDrafts.keys.filter(matchesDraft).sorted()
             guard blockingKeys.isEmpty else {
                 let failedPaths = blockingKeys.joined(separator: ", ")
                 self.errorBanner = ErrorBanner(
                     summary: "Could not start \(operationName): earlier edits failed to save",
                     details: "Unsaved changes for \(failedPaths) could not be written to disk. No files were moved.",
-                    retryAction: { [weak self] in
-                        guard let self,
-                              self.vaultURL.standardizedFileURL == vaultRoot.standardizedFileURL else { return }
-                        let currentIDs = Set(self.allNotes.map(\.id))
-                        self.failedSaveDrafts = self.failedSaveDrafts.filter { currentIDs.contains($0.key) }
-                        var allSaved = true
-                        for (id, draft) in self.failedSaveDrafts where matchesDraft(id) {
-                            if self.persistText(draft, forNoteID: id) {
-                                if id == self.selectedNoteID {
-                                    self.editorText = draft
-                                    self.editorLoadGeneration += 1
-                                }
-                            } else {
-                                allSaved = false
-                            }
-                        }
-                        if allSaved {
-                            retryWholeOperation()
-                        }
-                    }
+                    retryAction: { retryWholeOperation(true) }
                 )
                 return
             }
@@ -841,7 +840,7 @@ final class VaultStore {
             self?.errorBanner = ErrorBanner(
                 summary: "Timed out saving pending edits before \(operationName)",
                 details: "The editor did not finish flushing unsaved changes in time. No files were moved.",
-                retryAction: retryWholeOperation
+                retryAction: { retryWholeOperation(recoverFailedDrafts) }
             )
         }
 
@@ -858,7 +857,7 @@ final class VaultStore {
                 self?.errorBanner = ErrorBanner(
                     summary: "Could not save pending edits before \(operationName)",
                     details: "The editor failed to flush unsaved changes. No files were moved.",
-                    retryAction: retryWholeOperation
+                    retryAction: { retryWholeOperation(recoverFailedDrafts) }
                 )
                 return
             }
@@ -1334,7 +1333,18 @@ final class VaultStore {
             return
         }
 
-        withFlushedEdits(inVaultRoot: vaultRoot, operationName: "undoing folder move") { [weak self] in
+        withFlushedEdits(
+            inVaultRoot: vaultRoot,
+            operationName: "undoing folder move",
+            blockingFailedDraftsMatching: { id in
+                let canonicalVault = vaultRoot.standardizedFileURL.resolvingSymlinksInPath()
+                let currentURL = canonicalVault.appendingPathComponent(id).standardizedFileURL
+                return ledger.movedEntries.contains { entry in
+                    let movedPath = entry.to.standardizedFileURL.path
+                    return currentURL.path == movedPath || currentURL.path.hasPrefix(movedPath + "/")
+                }
+            }
+        ) { [weak self] in
             guard let self else { return }
             do {
                 self.lastInternalWriteAt = Date()
