@@ -16,7 +16,7 @@ enum FolderMoveError: LocalizedError, Equatable {
         case .invalidPath(let path):
             return "Invalid folder path: \(path)"
         case .unsafeSymlinkAncestor(let path):
-            return "Refusing to traverse symlinked directory: \(path)"
+            return "Refusing to move through or onto symlinked path: \(path)"
         case .archiveCaseConflict(let actualName):
             return "Vault contains \"\(actualName)\" with different casing than \"_archive\". Rename it to \"_archive\" before archiving folders."
         case .overlappingPaths:
@@ -42,6 +42,7 @@ struct FolderMoveLedger: Sendable, Equatable {
     var movedEntries: [Entry] = []
     var createdDirectories: [URL] = []
     var removedSourceDirectories: [URL] = []
+    var renamedFileCount: Int = 0
 }
 
 struct FolderReverseResult: Sendable, Equatable {
@@ -154,7 +155,7 @@ enum FolderMover {
 
     /// Moves a directory from `src` to `dst` inside `vaultRoot`.
     /// Uses a single atomic `moveItem` when `dst` does not exist; otherwise merges directory contents
-    /// safely without overwriting files, rolling back completely if any step fails.
+    /// safely without overwriting files, with best-effort rollback if a step fails.
     static func mergeMove(
         from rawSrc: URL,
         to rawDst: URL,
@@ -287,8 +288,9 @@ enum FolderMover {
                 try fm.moveItem(at: entry.to, to: entry.from)
                 restoredCount += 1
             } else if isRealDirectory(at: entry.to) && isRealDirectory(at: entry.from) {
-                _ = try mergeMove(from: entry.to, to: entry.from, inside: canonicalVault)
+                let mergeLedger = try mergeMove(from: entry.to, to: entry.from, inside: canonicalVault)
                 restoredCount += 1
+                renamedConflictCount += mergeLedger.renamedFileCount
             } else if !isRealDirectory(at: entry.to) && !isRealDirectory(at: entry.from) &&
                         entry.to.pathExtension.lowercased() == "md" {
                 let safeDest = uniqueURL(for: entry.from, isDirectory: false)
@@ -517,6 +519,7 @@ enum FolderMover {
                 let uniqueDst = uniqueURL(for: dstChild, isDirectory: false)
                 try fm.moveItem(at: srcChild, to: uniqueDst)
                 ledger.movedEntries.append(.init(from: srcChild, to: uniqueDst))
+                ledger.renamedFileCount += 1
             }
         }
 

@@ -172,12 +172,15 @@ final class FolderMoverTests: XCTestCase {
 
         let ledger = try FolderMover.mergeMove(from: src, to: dst, inside: vaultRoot)
 
-        // User creates a new note in Projects/Alpha before clicking Undo.
+        // User creates both a new note and a colliding note in Projects/Alpha before clicking Undo.
         try writeFile("Projects/Alpha/Fresh.md", content: "# Fresh\n")
+        try writeFile("Projects/Alpha/Original.md", content: "# Recreated\n")
 
         let result = try FolderMover.reverse(ledger, inside: vaultRoot)
         XCTAssertEqual(result.restoredCount, 1)
-        XCTAssertTrue(FolderMover.itemExists(at: src.appendingPathComponent("Original.md")))
+        XCTAssertEqual(result.renamedConflictCount, 1)
+        XCTAssertEqual(try String(contentsOf: src.appendingPathComponent("Original.md"), encoding: .utf8), "# Recreated\n")
+        XCTAssertEqual(try String(contentsOf: src.appendingPathComponent("Original 2.md"), encoding: .utf8), "# Original\n")
         XCTAssertTrue(FolderMover.itemExists(at: src.appendingPathComponent("Fresh.md")))
         XCTAssertFalse(FolderMover.itemExists(at: dst))
     }

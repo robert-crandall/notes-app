@@ -301,4 +301,105 @@ final class VaultStoreFolderTests: XCTestCase {
         store.deleteFolder("_archive/OldB")
         XCTAssertNil(store.selectedNoteID)
     }
+
+    func testFailedWebPersistBlocksFolderArchiveEvenAfterSwitchingNotes() throws {
+        try writeNote("Projects/Alpha/A.md", content: "# A\n")
+        try writeNote("Inbox/B.md", content: "# B\n")
+
+        let store = makeStore()
+        let noteA = try XCTUnwrap(store.allNotes.first(where: { $0.id == "Projects/Alpha/A.md" }))
+        let noteB = try XCTUnwrap(store.allNotes.first(where: { $0.id == "Inbox/B.md" }))
+        store.selectNote(noteA)
+
+        // Make Projects/Alpha read-only so atomic write in handleWebEditorContentChanged fails.
+        let alphaDir = vaultRoot.appendingPathComponent("Projects/Alpha")
+        let fileA = alphaDir.appendingPathComponent("A.md")
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: alphaDir.path)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: alphaDir.path)
+        }
+        store.handleWebEditorContentChanged(path: noteA.id, markdown: "# A\nFailed edit\n", headings: [], wordCount: 3, lineCount: 2)
+        XCTAssertNotNil(store.errorBanner)
+
+        // Switching to note B while A is still unwritable must keep A's failed save tracked.
+        store.selectNote(noteB)
+
+        // Restore write permission so archiveFolder would succeed if failedSaveNoteIDs did not guard it.
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: alphaDir.path)
+
+        store.archiveFolder("Projects/Alpha")
+        XCTAssertTrue(FolderMover.itemExists(at: fileA))
+        XCTAssertFalse(FolderMover.itemExists(at: vaultRoot.appendingPathComponent("_archive/Projects/Alpha")))
+    }
+
+    func testThreePaneParentFolderStaysSelectedWhenArchivingSubfolder() throws {
+        try writeNote("Projects/Alpha/Spec.md", content: "# Spec\n")
+        try writeNote("Projects/Beta/Plan.md", content: "# Plan\n")
+        try writeNote("Inbox/Newest.md", content: "# Newest\n")
+
+        let store = makeStore()
+        store.useThreePaneLayout = true
+        store.sidebarSection = .notes
+        store.selectedFolderPath = "Projects"
+        let spec = try XCTUnwrap(store.allNotes.first(where: { $0.id == "Projects/Alpha/Spec.md" }))
+        store.selectNote(spec)
+
+        store.archiveFolder("Projects/Alpha")
+
+        // Stays inside "Projects" and picks sibling "Projects/Beta/Plan.md" instead of jumping to "Inbox".
+        XCTAssertEqual(store.selectedFolderPath, "Projects")
+        XCTAssertEqual(store.selectedNoteID, "Projects/Beta/Plan.md")
+
+        // Undo reopens "Projects/Alpha/Spec.md".
+        let undo = try XCTUnwrap(store.toast?.undoAction)
+        undo()
+        XCTAssertEqual(store.selectedNoteID, "Projects/Alpha/Spec.md")
+    }
+
+    func testTwoPaneRestoreSwitchesFromArchiveToNotesWhenFollowingOpenNote() throws {
+        try writeNote("_archive/Projects/Old/Plan.md", content: "# Plan\n")
+        try writeNote("Inbox/Active.md", content: "# Active\n")
+
+        let store = makeStore()
+        store.useThreePaneLayout = false
+        store.sidebarSection = .archive
+        let archived = try XCTUnwrap(store.allNotes.first(where: { $0.id == "_archive/Projects/Old/Plan.md" }))
+        store.selectNote(archived)
+
+        store.unarchiveFolder("_archive/Projects/Old")
+
+        XCTAssertEqual(store.selectedNoteID, "Projects/Old/Plan.md")
+        XCTAssertEqual(store.sidebarSection, .notes)
+    }
+
+    func testNoteArchiveUnarchiveAndDeleteWorkThroughAsyncFlush() throws {
+        try writeNote("Inbox/One.md", content: "# One\n")
+        try writeNote("Inbox/Two.md", content: "# Two\n")
+
+        var pending: [@MainActor (Bool) -> Void] = []
+        let store = makeStore(flushEditor: { completion in
+            pending.append(completion)
+        })
+        let one = try XCTUnwrap(store.allNotes.first(where: { $0.id == "Inbox/One.md" }))
+
+        store.archiveNote(one)
+        XCTAssertEqual(pending.count, 1)
+        pending.removeFirst()(true)
+        XCTAssertTrue(FolderMover.itemExists(at: vaultRoot.appendingPathComponent("_archive/Inbox/One.md")))
+
+        let archivedOne = try XCTUnwrap(store.allNotes.first(where: { $0.id == "_archive/Inbox/One.md" }))
+        store.unarchiveNote(archivedOne)
+        pending.removeFirst()(true)
+        XCTAssertTrue(FolderMover.itemExists(at: vaultRoot.appendingPathComponent("Inbox/One.md")))
+
+        let restoredOne = try XCTUnwrap(store.allNotes.first(where: { $0.id == "Inbox/One.md" }))
+        store.deleteNote(restoredOne)
+        pending.removeFirst()(true)
+        XCTAssertFalse(FolderMover.itemExists(at: vaultRoot.appendingPathComponent("Inbox/One.md")))
+
+        let undoDelete = try XCTUnwrap(store.toast?.undoAction)
+        undoDelete()
+        pending.removeFirst()(true)
+        XCTAssertTrue(FolderMover.itemExists(at: vaultRoot.appendingPathComponent("Inbox/One.md")))
+    }
 }

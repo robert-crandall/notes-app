@@ -417,6 +417,7 @@ struct ContentView: View {
 
             if let undoLabel = toast.undoLabel, let undoAction = toast.undoAction {
                 Button(undoLabel) {
+                    store.toast = nil
                     undoAction()
                 }
                 .buttonStyle(.plain)
