@@ -788,7 +788,16 @@ final class VaultStore {
                         allSaved = false
                     }
                 }
-                guard allSaved else { return }
+                guard allSaved else {
+                    if let existing = self.errorBanner {
+                        self.errorBanner = ErrorBanner(
+                            summary: existing.summary,
+                            details: existing.details,
+                            retryAction: { retryWholeOperation(true) }
+                        )
+                    }
+                    return
+                }
             }
 
             let blockingKeys = self.failedSaveDrafts.keys.filter(matchesDraft).sorted()
@@ -1186,7 +1195,8 @@ final class VaultStore {
             let noteCount = self.countNotes(inFolder: folderID)
             let prevSelectedID = self.selectedNoteID
             let prevSelectedInside = prevSelectedID.map { $0.hasPrefix(folderID + "/") } ?? false
-            let wasSelectedFolder = self.selectedFolderPath.map { Self.folderContains(folderID, path: $0) } ?? false
+            let prevSelectedFolder = self.selectedFolderPath
+            let wasSelectedFolder = prevSelectedFolder.map { Self.folderContains(folderID, path: $0) } ?? false
 
             do {
                 self.lastInternalWriteAt = Date()
@@ -1237,13 +1247,13 @@ final class VaultStore {
                     : ""
                 let suffix = Self.noteCountSuffix(noteCount) + renamedSuffix
                 let noteToReopen = prevSelectedInside ? prevSelectedID : nil
+                let folderToReselect = wasSelectedFolder ? prevSelectedFolder : nil
                 self.showToast("\(verbPast) \"\(folderName)\"\(suffix)", undoLabel: "Undo") { [weak self] in
                     self?.undoFolderMove(
                         ledger,
                         inVaultRoot: vaultRoot,
                         toastText: undoToastText,
-                        restoredFolderID: folderID,
-                        selectFolderAfter: wasSelectedFolder,
+                        folderToReselect: folderToReselect,
                         reopenNoteID: noteToReopen
                     )
                 }
@@ -1300,18 +1310,19 @@ final class VaultStore {
     }
 
     private func restoreFolderAndNoteSelectionAfterUndo(
-        restoredFolderID: String,
-        selectFolderAfter: Bool,
+        folderToReselect: String?,
         reopenNoteID: String?
     ) {
-        let isArchivedTarget = restoredFolderID.hasPrefix("_archive/")
-        if selectFolderAfter || reopenNoteID != nil {
+        if let referencePath = folderToReselect ?? reopenNoteID {
+            let isArchivedTarget = referencePath.hasPrefix("_archive/")
             sidebarSection = isArchivedTarget ? .archive : .notes
         }
-        if selectFolderAfter,
-           let indexedFolder = resolveIndexedFolderPath(restoredFolderID, expectingArchived: isArchivedTarget) {
-            selectedFolderPath = indexedFolder
-            expandFolderAncestors(of: indexedFolder)
+        if let folderToReselect {
+            let isArchivedTarget = folderToReselect.hasPrefix("_archive/")
+            if let indexedFolder = resolveIndexedFolderPath(folderToReselect, expectingArchived: isArchivedTarget) {
+                selectedFolderPath = indexedFolder
+                expandFolderAncestors(of: indexedFolder)
+            }
         }
         if let reopenNoteID,
            let note = allNotes.first(where: { $0.id == reopenNoteID })
@@ -1324,8 +1335,7 @@ final class VaultStore {
         _ ledger: FolderMoveLedger,
         inVaultRoot vaultRoot: URL,
         toastText: String,
-        restoredFolderID: String,
-        selectFolderAfter: Bool,
+        folderToReselect: String?,
         reopenNoteID: String?
     ) {
         guard vaultURL.standardizedFileURL == vaultRoot.standardizedFileURL else {
@@ -1358,8 +1368,7 @@ final class VaultStore {
                     return self.mappedRelativePath(for: originalURL, via: result.restoredEntries, in: vaultRoot) ?? id
                 }
                 self.restoreFolderAndNoteSelectionAfterUndo(
-                    restoredFolderID: restoredFolderID,
-                    selectFolderAfter: selectFolderAfter,
+                    folderToReselect: folderToReselect,
                     reopenNoteID: resolvedNoteID
                 )
 
@@ -1383,8 +1392,7 @@ final class VaultStore {
                             ledger,
                             inVaultRoot: vaultRoot,
                             toastText: toastText,
-                            restoredFolderID: restoredFolderID,
-                            selectFolderAfter: selectFolderAfter,
+                            folderToReselect: folderToReselect,
                             reopenNoteID: reopenNoteID
                         )
                     }
@@ -1423,7 +1431,8 @@ final class VaultStore {
             let noteCount = self.countNotes(inFolder: folderID)
             let prevSelectedID = self.selectedNoteID
             let prevSelectedInside = prevSelectedID.map { $0.hasPrefix(folderID + "/") } ?? false
-            let wasSelectedFolder = self.selectedFolderPath.map { Self.folderContains(folderID, path: $0) } ?? false
+            let prevSelectedFolder = self.selectedFolderPath
+            let wasSelectedFolder = prevSelectedFolder.map { Self.folderContains(folderID, path: $0) } ?? false
             let inArchivedContext = folderID.hasPrefix("_archive/") && self.sidebarSection == .archive
 
             do {
@@ -1445,6 +1454,7 @@ final class VaultStore {
 
                 let suffix = Self.noteCountSuffix(noteCount)
                 let noteToReopen = prevSelectedInside ? prevSelectedID : nil
+                let folderToReselect = wasSelectedFolder ? prevSelectedFolder : nil
                 if let trashedURL {
                     self.showToast("Moved \"\(folderName)\" to Trash\(suffix)", undoLabel: "Undo") { [weak self] in
                         self?.restoreDeletedFolder(
@@ -1452,7 +1462,7 @@ final class VaultStore {
                             toOriginalRelativePath: folderID,
                             inVaultRoot: vaultRoot,
                             name: folderName,
-                            selectFolderAfter: wasSelectedFolder,
+                            folderToReselect: folderToReselect,
                             reopenNoteID: noteToReopen
                         )
                     }
@@ -1478,7 +1488,7 @@ final class VaultStore {
         toOriginalRelativePath folderID: String,
         inVaultRoot vaultRoot: URL,
         name: String,
-        selectFolderAfter: Bool,
+        folderToReselect: String?,
         reopenNoteID: String?
     ) {
         guard vaultURL.standardizedFileURL == vaultRoot.standardizedFileURL else {
@@ -1503,8 +1513,7 @@ final class VaultStore {
                     return self.mappedRelativePath(for: trashedNoteURL, via: ledger.movedEntries, in: vaultRoot) ?? id
                 }
                 self.restoreFolderAndNoteSelectionAfterUndo(
-                    restoredFolderID: folderID,
-                    selectFolderAfter: selectFolderAfter,
+                    folderToReselect: folderToReselect,
                     reopenNoteID: resolvedNoteID
                 )
                 let renamedSuffix = ledger.renamedFileCount > 0
@@ -1523,7 +1532,7 @@ final class VaultStore {
                             toOriginalRelativePath: folderID,
                             inVaultRoot: vaultRoot,
                             name: name,
-                            selectFolderAfter: selectFolderAfter,
+                            folderToReselect: folderToReselect,
                             reopenNoteID: reopenNoteID
                         )
                     }
