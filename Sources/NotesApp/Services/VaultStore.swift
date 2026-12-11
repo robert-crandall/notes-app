@@ -245,6 +245,7 @@ final class VaultStore {
         guard let currentID = selectedNoteID else { return }
         let fileURL = vaultURL.appendingPathComponent(currentID)
         guard let diskContent = try? String(contentsOf: fileURL, encoding: .utf8) else { return }
+        failedSaveDrafts.removeValue(forKey: currentID)
         externalChangeDetected = false
         editorText = diskContent
         editorLoadGeneration += 1
@@ -740,12 +741,18 @@ final class VaultStore {
     private func withFlushedEdits(
         inVaultRoot vaultRoot: URL,
         operationName: String,
+        blockingFailedDraftsMatching matchesDraft: @escaping @MainActor (String) -> Bool = { _ in false },
         action: @escaping @MainActor () -> Void
     ) {
         let retryWholeOperation: @MainActor () -> Void = { [weak self] in
             guard let self,
                   self.vaultURL.standardizedFileURL == vaultRoot.standardizedFileURL else { return }
-            self.withFlushedEdits(inVaultRoot: vaultRoot, operationName: operationName, action: action)
+            self.withFlushedEdits(
+                inVaultRoot: vaultRoot,
+                operationName: operationName,
+                blockingFailedDraftsMatching: matchesDraft,
+                action: action
+            )
         }
 
         let runGuarded: @MainActor () -> Void = { [weak self] in
@@ -766,18 +773,25 @@ final class VaultStore {
             }
             let validIDs = Set(self.allNotes.map(\.id))
             self.failedSaveDrafts = self.failedSaveDrafts.filter { validIDs.contains($0.key) }
-            guard self.failedSaveDrafts.isEmpty else {
-                let pendingDrafts = self.failedSaveDrafts
-                let failedPaths = pendingDrafts.keys.sorted().joined(separator: ", ")
+            let blockingKeys = self.failedSaveDrafts.keys.filter(matchesDraft).sorted()
+            guard blockingKeys.isEmpty else {
+                let failedPaths = blockingKeys.joined(separator: ", ")
                 self.errorBanner = ErrorBanner(
                     summary: "Could not start \(operationName): earlier edits failed to save",
                     details: "Unsaved changes for \(failedPaths) could not be written to disk. No files were moved.",
                     retryAction: { [weak self] in
                         guard let self,
                               self.vaultURL.standardizedFileURL == vaultRoot.standardizedFileURL else { return }
+                        let currentIDs = Set(self.allNotes.map(\.id))
+                        self.failedSaveDrafts = self.failedSaveDrafts.filter { currentIDs.contains($0.key) }
                         var allSaved = true
-                        for (id, draft) in pendingDrafts {
-                            if !self.persistText(draft, forNoteID: id) {
+                        for (id, draft) in self.failedSaveDrafts where matchesDraft(id) {
+                            if self.persistText(draft, forNoteID: id) {
+                                if id == self.selectedNoteID {
+                                    self.editorText = draft
+                                    self.editorLoadGeneration += 1
+                                }
+                            } else {
                                 allSaved = false
                             }
                         }
@@ -867,7 +881,11 @@ final class VaultStore {
         guard !note.isArchived else { return }
         let vaultRoot = vaultURL
 
-        withFlushedEdits(inVaultRoot: vaultRoot, operationName: "archiving \"\(note.title)\"") { [weak self] in
+        withFlushedEdits(
+            inVaultRoot: vaultRoot,
+            operationName: "archiving \"\(note.title)\"",
+            blockingFailedDraftsMatching: { $0 == note.id }
+        ) { [weak self] in
             guard let self else { return }
             let srcURL = vaultRoot.appendingPathComponent(note.relativePath)
             guard FolderMover.itemExists(at: srcURL) else {
@@ -920,7 +938,11 @@ final class VaultStore {
         guard note.isArchived, note.relativePath.hasPrefix("_archive/") else { return }
         let vaultRoot = vaultURL
 
-        withFlushedEdits(inVaultRoot: vaultRoot, operationName: "restoring \"\(note.title)\"") { [weak self] in
+        withFlushedEdits(
+            inVaultRoot: vaultRoot,
+            operationName: "restoring \"\(note.title)\"",
+            blockingFailedDraftsMatching: { $0 == note.id }
+        ) { [weak self] in
             guard let self else { return }
             let originalRel = String(note.relativePath.dropFirst("_archive/".count))
             let srcURL = vaultRoot.appendingPathComponent(note.relativePath)
@@ -977,7 +999,11 @@ final class VaultStore {
     func deleteNote(_ note: NoteItem) {
         let vaultRoot = vaultURL
 
-        withFlushedEdits(inVaultRoot: vaultRoot, operationName: "moving \"\(note.title)\" to Trash") { [weak self] in
+        withFlushedEdits(
+            inVaultRoot: vaultRoot,
+            operationName: "moving \"\(note.title)\" to Trash",
+            blockingFailedDraftsMatching: { $0 == note.id }
+        ) { [weak self] in
             guard let self else { return }
             let srcURL = vaultRoot.appendingPathComponent(note.relativePath)
             guard FolderMover.itemExists(at: srcURL) else {
@@ -1129,7 +1155,11 @@ final class VaultStore {
         let verbPast = archiving ? "Archived" : "Restored"
         let undoToastText = archiving ? "Restored \"\(folderName)\"" : "Re-archived \"\(folderName)\""
 
-        withFlushedEdits(inVaultRoot: vaultRoot, operationName: "\(verbGerund) folder \"\(folderName)\"") { [weak self] in
+        withFlushedEdits(
+            inVaultRoot: vaultRoot,
+            operationName: "\(verbGerund) folder \"\(folderName)\"",
+            blockingFailedDraftsMatching: { $0.hasPrefix(folderID + "/") }
+        ) { [weak self] in
             guard let self else { return }
             let srcURL: URL
             let dstURL: URL
@@ -1357,7 +1387,11 @@ final class VaultStore {
         let vaultRoot = vaultURL
         let folderName = (folderID as NSString).lastPathComponent
 
-        withFlushedEdits(inVaultRoot: vaultRoot, operationName: "moving folder \"\(folderName)\" to Trash") { [weak self] in
+        withFlushedEdits(
+            inVaultRoot: vaultRoot,
+            operationName: "moving folder \"\(folderName)\" to Trash",
+            blockingFailedDraftsMatching: { $0.hasPrefix(folderID + "/") }
+        ) { [weak self] in
             guard let self else { return }
             let srcURL: URL
             do {

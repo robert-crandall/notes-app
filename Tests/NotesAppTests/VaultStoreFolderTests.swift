@@ -333,9 +333,15 @@ final class VaultStoreFolderTests: XCTestCase {
         XCTAssertFalse(FolderMover.itemExists(at: vaultRoot.appendingPathComponent("_archive/Projects/Alpha")))
         let retry = try XCTUnwrap(store.errorBanner?.retryAction)
 
+        // Unrelated folder archiving is NOT blocked by Projects/Alpha/A.md's failed draft.
+        store.archiveFolder("Inbox")
+        XCTAssertTrue(FolderMover.itemExists(at: vaultRoot.appendingPathComponent("_archive/Inbox/B.md")))
+
+        // Saving newer content to A.md before clicking the old Retry must NOT be overwritten by the stale draft.
+        store.handleWebEditorContentChanged(path: noteA.id, markdown: "# A\nNewer saved edit\n", headings: [], wordCount: 4, lineCount: 2)
         retry()
         let archivedA = vaultRoot.appendingPathComponent("_archive/Projects/Alpha/A.md")
-        XCTAssertEqual(try String(contentsOf: archivedA, encoding: .utf8), "# A\nFailed edit\n")
+        XCTAssertEqual(try String(contentsOf: archivedA, encoding: .utf8), "# A\nNewer saved edit\n")
     }
 
     func testUndoReopensRenamedOriginalNoteWhenOriginalPathWasRecreated() throws {
